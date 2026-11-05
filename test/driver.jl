@@ -69,13 +69,15 @@ end
     @test length(f.core.latency_hist) == length(LATENCY_EDGES_US) + 1
     # Galileo E1B's code period is 4 ms.
     dev = SimulatedDevice(GalileoE1B(); sampling_frequency_hz = CORE_FS)
-    seg = create_segment(nothing, SegmentConfig(; channel_count = 6, bands = dev.bands))
+    seg = create_segment(nothing, SegmentConfig(; channel_count = 6, bands = dev.bands,
+                                                 signals = signal_table_entries((GalileoE1B(),))))
     @test LoopCore(dev, (GalileoE1B(),), seg).config.nco_update_interval_samples == 4 * CORE_INTERVAL
 end
 
 @testset "LoopCore refuses a driver with another antenna count" begin
     dev = ScriptedDriver(; num_ants = 2)
-    seg = create_segment(nothing, SegmentConfig(; channel_count = 4, bands = dev.bands))
+    seg = create_segment(nothing, SegmentConfig(; channel_count = 4, bands = dev.bands,
+                                                 signals = signal_table_entries((CORE_SYSTEM,))))
     err = try
         LoopCore(dev, (CORE_SYSTEM,), seg)
     catch e

@@ -63,7 +63,9 @@ end
 function scripted_fixture(signals = (CORE_SYSTEM,); num_channels = 4, num_ants = 1,
                           bands = [BandEntry("L1", CORE_FS)], config = nothing, kwargs...)
     dev = ScriptedDriver(; num_channels, num_ants, bands)
-    seg = create_segment(nothing, SegmentConfig(; channel_count = num_channels, bands))
+    tracking_loop = get(kwargs, :tracking_loop, DelayCompensatedTrackingLoop())
+    seg = create_segment(nothing, SegmentConfig(; channel_count = num_channels, bands,
+                                                 signals = signal_table_entries(signals; tracking_loop)))
     core = LoopCore(dev, signals, seg; config, num_ants = NumAnts(num_ants), kwargs...)
     (; dev, seg, core, signals)
 end

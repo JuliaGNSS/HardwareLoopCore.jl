@@ -76,6 +76,15 @@ end
     @test only(driver_capabilities(dev).bands).intermediate_frequency_hz == -83.0
     other = create_segment(nothing, SegmentConfig(; channel_count = 2, bands = [BandEntry(Symbol(only(dev.bands).band_id), CORE_FS)]))
     @test_throws "band table differs" LoopCore(dev, (CORE_SYSTEM,), other)
-    same = create_segment(nothing, SegmentConfig(; channel_count = 2, bands = dev.bands))
-    @test band_table(LoopCore(dev, (CORE_SYSTEM,), same).segment) == dev.bands
+    # Nor one whose signal table is not the tracking loop's.
+    @test_throws "signal table differs" LoopCore(dev, (CORE_SYSTEM,),
+        create_segment(nothing, SegmentConfig(; channel_count = 2, bands = dev.bands)))
+    signals = signal_table_entries((CORE_SYSTEM,))
+    same = create_segment(nothing, SegmentConfig(; channel_count = 2, bands = dev.bands, signals))
+    core = LoopCore(dev, (CORE_SYSTEM,), same)
+    @test band_table(core.segment) == dev.bands
+    # The pull-in range a receiver sizes its Doppler bins from: the FLL-assisted
+    # carrier loop's two-quadrant discriminator, 1/(4 T) at a 1 ms code period.
+    @test only(signal_table(core.segment)).signal == FixedName(:GPSL1CA)
+    @test only(signal_table(core.segment)).carrier_doppler_pull_in_range_hz ≈ 250.0
 end

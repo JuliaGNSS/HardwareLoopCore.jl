@@ -48,8 +48,10 @@ signal = GPSL1CA()
 dev = SimulatedDevice(signal; sampling_frequency_hz = 4e6, num_channels = 4)
 # `nothing` backs the segment with a heap buffer; a loop process passes a file
 # path under /dev/shm, which the receiver attaches to. It publishes the driver's
-# band table, intermediate frequencies included.
-seg = create_segment(nothing, SegmentConfig(; channel_count = 4, bands = driver_capabilities(dev).bands))
+# band table, intermediate frequencies included, and the tracking loop's
+# carrier Doppler pull-in range per signal.
+signals = signal_table_entries((signal,))
+seg = create_segment(nothing, SegmentConfig(; channel_count = 4, bands = driver_capabilities(dev).bands, signals))
 core = LoopCore(dev, (signal,), seg)
 
 # The receiver arms channel 1 on PRN 7 …
