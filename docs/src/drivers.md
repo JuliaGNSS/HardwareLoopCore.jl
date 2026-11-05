@@ -89,9 +89,10 @@ A command written with [`write_nco_command!`](@ref) applies from the device's
 next sample. The core reads [`sample_count`](@ref) right after the write and
 confirms the command in the channel's NCO timeline at the sample it really
 took effect at, so a record that straddles a command change is credited with
-the weighted mean of both commands. Records may arrive late — the
-delay-compensated tracking loop accounts for the commands written since — but
-the shorter the record-to-command latency, the tighter the loop.
+the weighted mean of both commands; a command the driver refuses is cancelled
+from the timeline. Records may arrive late — the delay-compensated tracking
+loop accounts for the commands written since — but the shorter the
+record-to-command latency, the tighter the loop.
 
 ## Amplitudes
 

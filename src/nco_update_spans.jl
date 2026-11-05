@@ -351,7 +351,8 @@ end
 # Schedule the span's NCO command for every driver channel whose loop stepped,
 # at the span's application sample on the channel's band counter, and enter it
 # in the timeline. Passenger channels share their satellite's command: the
-# receiver's arm carries the driver channel they follow.
+# receiver's arm carries the driver channel they follow. A command the timeline
+# has no room for is not written.
 function _schedule_nco_commands!(core::LoopCore)
     T = core.channels
     for ch = 1:core.num_channels
@@ -364,14 +365,14 @@ function _schedule_nco_commands!(core::LoopCore)
         carrier = T.carrier_doppler[source]
         code = T.code_doppler[source]
         application_sample_index = _to_band(core, T.band[ch], core.application_sample_index)
-        if !(isfinite(carrier) && isfinite(code))
+        if !(isfinite(carrier) && isfinite(code)) ||
+           !schedule_command!(T.nco_timeline[ch], application_sample_index, carrier * Hz, code * Hz)
             core.nco_commands_rejected += 1
             continue
         end
         T.scheduled_nco_command_sample_index[ch] = application_sample_index
         T.scheduled_carrier_doppler[ch] = carrier
         T.scheduled_code_doppler[ch] = code
-        schedule_command!(T.nco_timeline[ch], application_sample_index, carrier * Hz, code * Hz)
     end
     nothing
 end
@@ -399,7 +400,8 @@ Write every NCO command the closed spans scheduled, right now, and return how ma
 committed. The device applies a command on the sample after the write, so the
 sample counter read straight after it is where the command took effect; the
 channel's timeline confirms it at that sample, and a command taking effect
-more than an interval past its prediction is counted late.
+more than an interval past its prediction is counted late. A command the device
+refuses is cancelled from the timeline.
 """
 function commit_nco_commands!(core::LoopCore)
     T = core.channels
@@ -416,6 +418,7 @@ function commit_nco_commands!(core::LoopCore)
             confirm_command!(T.nco_timeline[ch], due, actual)
             actual - due > core.config.nco_update_interval_samples && (core.nco_commands_late += 1)
         else
+            cancel_command!(T.nco_timeline[ch], due)
             core.nco_commands_rejected += 1
         end
     end
