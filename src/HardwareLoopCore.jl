@@ -26,7 +26,6 @@ module HardwareLoopCore
 
 using GNSSSignals
 using StaticArrays
-using TrackingLoopFilters
 using HardwareLoopProtocol
 import Unitful
 using Unitful: uconvert, ustrip, Hz
