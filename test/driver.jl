@@ -2,20 +2,20 @@
 # the optional methods, and the loop-wide configuration.
 
 @testset "A device record keeps what the driver reported" begin
-    taps = ComplexF64[1 + 2im, 3 - 1im, -2 + 0im]
-    record = DeviceRecord(3, 17, 12_000, 4000, pack_taps(taps), 3; band = 2, code_phase = 511.5)
+    outputs = ComplexF64[1 + 2im, 3 - 1im, -2 + 0im]
+    record = DeviceRecord(3, 17, 12_000, 4000, pack_taps(outputs), 3; band = 2, code_phase = 511.5)
     @test isbitstype(DeviceRecord)
     @test record.channel == 3 && record.prn == 17 && record.band == 2
     @test record.sample_index == 12_000 && record.integrated_samples == 4000
     @test record.num_taps == 3 && record.num_ants == 1
     @test record.code_phase == 511.5
-    @test record.taps[1:3] == Tuple(taps)
+    @test record.taps[1:3] == Tuple(outputs)
     @test all(iszero, record.taps[4:end])
     @test !is_strobe(record)
-    @test isnan(DeviceRecord(1, 1, 0, 0, pack_taps(taps), 3).code_phase)
+    @test isnan(DeviceRecord(1, 1, 0, 0, pack_taps(outputs), 3).code_phase)
 end
 
-@testset "An epoch strobe is a record on channel 0" begin
+@testset "A timebase strobe is a record on channel 0" begin
     strobe = strobe_record(8000; band = 2)
     @test is_strobe(strobe)
     @test strobe.sample_index == 8000 && strobe.band == 2
@@ -52,16 +52,17 @@ end
     @test cfg.max_backlog_epochs == 4
     @test cfg.noise_rearm_epochs == 1000
     @test !cfg.publish_taps
-    # One second's worth of epochs unless stated.
+    # One second's worth of NCO update intervals unless stated.
     @test cfg.max_epoch_clock_advance == 1000 * 4000
     @test LoopConfig(; epoch_length = 4000, max_epoch_clock_advance = 123).max_epoch_clock_advance == 123
     @test_throws ArgumentError LoopConfig(; epoch_length = 0)
-    @test_throws ArgumentError LoopConfig(; epoch_length = 4000, max_integration_time = 0)
+    @test_throws ArgumentError LoopConfig(; epoch_length = 4000,
+                                            max_integration_time = 0)
 end
 
-@testset "LoopCore defaults the epoch to the first signal's code period" begin
+@testset "LoopCore defaults the NCO update interval to the first signal's code period" begin
     f = core_fixture()
-    @test f.core.config.epoch_length == CORE_EPOCH
+    @test f.core.config.epoch_length == CORE_INTERVAL
     @test f.core.num_channels == 4
     @test f.core.num_ants == 1
     @test f.core.running
@@ -69,7 +70,7 @@ end
     # Galileo E1B's code period is 4 ms.
     dev = SimulatedDevice(GalileoE1B(); sampling_freq = CORE_FS)
     seg = create_segment(nothing, SegmentConfig(; channel_count = 6, bands = dev.bands))
-    @test LoopCore(dev, (GalileoE1B(),), seg).config.epoch_length == 4 * CORE_EPOCH
+    @test LoopCore(dev, (GalileoE1B(),), seg).config.epoch_length == 4 * CORE_INTERVAL
 end
 
 @testset "LoopCore refuses a driver with another antenna count" begin

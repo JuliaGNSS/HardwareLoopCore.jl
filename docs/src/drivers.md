@@ -12,9 +12,9 @@ A driver implements these methods:
 
 | Method | Called | Does |
 |---|---|---|
-| [`driver_capabilities`](@ref)`(d)` | once, when the core is built | the channel count, the widest tap layout, the antennas and the band table |
+| [`driver_capabilities`](@ref)`(d)` | once, when the core is built | the channel count, the most correlators per record, the antennas and the band table |
 | [`read_records!`](@ref)`(d, records)` | every pass | appends every new [`DeviceRecord`](@ref) and returns how many; never blocks |
-| [`write_word!`](@ref)`(d, ch, carrier_hz, code_hz)` | after a fold that stepped `ch` | commits the NCO word, effective on the next sample |
+| [`write_word!`](@ref)`(d, ch, carrier_doppler_hz, code_doppler_hz)` | after an NCO update span that stepped `ch` closes | commits the NCO command, effective on the next sample |
 | [`arm!`](@ref)`(d, ch, spec)` | on an arm command, and on a noise-reference re-arm | programs the replica in the [`ArmSpec`](@ref); returns [`ARM_ACCEPTED`](@ref) or [`arm_rejected`](@ref)`(reason)` |
 | [`release!`](@ref)`(d, ch)` | on a release command, or a failed arm | stops the channel |
 | [`assignment_start`](@ref)`(d, ch)` | every pass while an arm is unconfirmed, and per record | the sample the current assignment took effect at |
@@ -49,23 +49,25 @@ same IF from the segment, for example to acquire around it.
 
 - A **correlator dump** of one channel: the PRN the channel ran, the sample
   index at the *end* of the integration, the number of samples integrated, and
-  the raw accumulator sums, latest tap first and antenna-major (pack them with
-  [`pack_taps`](@ref)). If the device knows the replica's code phase at the end
-  of the integration, report it in chips; it anchors the absolute code phase
+  correlator outputs, the sums on the software correlator's scale (see
+  [Amplitudes](@ref)) from the latest replica to the earliest, antenna-major
+  (pack them with [`pack_taps`](@ref)). If the device knows the replica's code phase at the end
+  of the integration, report it in chips; it pins down the absolute code phase
   the receiver forms pseudoranges from. Otherwise leave it `NaN`.
-- An **epoch strobe** ([`strobe_record`](@ref)): a marker on the reference
-  band's counter. The core folds an epoch once a record past its boundary has
-  arrived; the strobes keep the epoch clock moving when no channel is armed.
+- A **timebase strobe** ([`strobe_record`](@ref)): a marker on the reference
+  band's counter. The core closes an NCO update span once a record past its
+  boundary has arrived; the strobes keep the timebase moving when no channel is
+  armed.
 
 The records must tile each channel's sample axis: a dump starts where the
 previous one ended. The core infers a lost record from a gap, restarts the
-navigation bit clock, and counts it. A dump normally ends on a primary-code
-boundary; a device may also cut dumps inside a code period, and the core
-accumulates them up to the boundary.
+navigation bit clock, and counts it. A dump normally ends on a primary code
+period boundary; a device may also cut dumps inside a code period, and the
+core sums them up to the boundary.
 
-The tap layout of a dump must match the layout the core's correlator expects
-for the signal (three taps for the default early–prompt–late correlator);
-dumps with another tap count are counted in `tap_layout_mismatches` and
+A dump must carry as many correlators as the core's correlator bank expects
+for the signal (three for the default early–prompt–late correlator bank);
+dumps with another count are counted in `tap_layout_mismatches` and
 dropped.
 
 ## Timing
@@ -83,22 +85,23 @@ returns `typemax(Int64)`, and the core drops the channel's records as stale. If
 the device cannot start the assignment after all, it returns `typemin(Int64)`;
 the core rejects the arm towards the receiver and releases the channel.
 
-A word written with [`write_word!`](@ref) applies from the device's next
-sample. The core reads [`sample_count`](@ref) right after the write and
-corrects the channel's NCO timeline to where the word really landed, so a
-record that straddles a word change is credited with the weighted mean of both
-words. Records may arrive late — the delay-aware estimator accounts for the
-words committed since — but the shorter the record-to-word latency, the
-tighter the loop.
+A command written with [`write_word!`](@ref) applies from the device's
+next sample. The core reads [`sample_count`](@ref) right after the write and
+confirms the command in the channel's NCO timeline at the sample it really
+took effect at, so a record that straddles a command change is credited with
+the weighted mean of both commands. Records may arrive late — the
+delay-compensated tracking loop accounts for the commands written since — but
+the shorter the record-to-command latency, the tighter the loop.
 
 ## Amplitudes
 
-The [`ArmSpec`](@ref) carries the replica and code amplitudes the receiver
-declared: the gain of the device's carrier (e.g. a ±127 table) and the RMS of
-its code replica (1 for a ±1 code, ≈19.9 for GNSSSignals' integer CBOC table).
-The device reports the raw sums. The core divides a satellite's by
-`replica_amplitude × code_amplitude / code amplitude of the signal`, which
-leaves them on the software correlator's scale, and the noise reference's by
-`replica_amplitude × code_amplitude`, which gives the density per unit code
-amplitude that the loop's normalised prompt is compared with. The C/N₀ is
-therefore independent of the device's scale and of the signal's modulation.
+A driver hands over every record's correlator outputs on the software
+correlator's scale: the sums a unit carrier and a code replica of the signal's
+code amplitude would give (GNSSSignals' `get_code_amplitude`, 1 for a ±1 code
+and ≈19.9 for the integer CBOC table Tracking.jl correlates with; `get_code`
+itself is unit RMS). Only the driver knows its device's replica, so it divides
+the raw sums by its carrier table's gain (e.g. 127 for a ±127 table) times its
+code table's RMS over the signal's code amplitude; the receiver declares no
+amplitudes. TrackingLoops divides the signal's code amplitude out of a
+satellite's prompt, and the core out of the noise reference's density, so the
+C/N₀ is independent of the device's scale and of the signal's modulation.
