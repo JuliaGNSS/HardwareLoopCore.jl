@@ -23,6 +23,7 @@ function core_fixture(; num_channels = 4, record_delay = 0, handover_error = 0.2
         SegmentConfig(;
             channel_count = num_channels,
             bands = [BandEntry(get_band_id(get_band(signal)), CORE_FS)],
+            signals = signal_table_entries((signal,)),
         ),
     )
     core = LoopCore(dev, (signal,), seg; config)

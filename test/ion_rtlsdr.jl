@@ -67,14 +67,15 @@ function run_ion_vector(file; record_delay_intervals)
     dev = SimulatedDevice(GPSL1CA(); sampling_frequency_hz = ION_FS, num_channels,
                           record_delay_samples = record_delay_intervals * ION_INTERVAL,
                           intermediate_frequency_hz = ION_INTERMEDIATE_FREQUENCY)
-    seg = create_segment(nothing, SegmentConfig(; channel_count = num_channels, bands = dev.bands))
+    tracking_loop = VectorTrackingLoop(GPSL1CA(); scalar_loop = DelayCompensatedTrackingLoop(), approximate_year = 2017)
+    seg = create_segment(nothing, SegmentConfig(; channel_count = num_channels, bands = dev.bands,
+                                                 signals = signal_table_entries((GPSL1CA(),); tracking_loop)))
     # The receiver's side: acquire around the IF the band table publishes.
     initial = open(io -> read_ion_samples!(zeros(ComplexF64, 10ION_INTERVAL), Vector{UInt8}(undef, 20ION_INTERVAL), io), file)
     acquired = acquire(GPSL1CA(), initial, ION_FS * Hz, ION_PRNS;
                        intermediate_frequency = band_table(seg)[1].intermediate_frequency_hz * Hz,
                        num_coherently_integrated_code_periods = 2, num_noncoherent_integrations = 5,
                        subsample_interpolation = true)
-    tracking_loop = VectorTrackingLoop(GPSL1CA(); scalar_loop = DelayCompensatedTrackingLoop(), approximate_year = 2017)
     core = LoopCore(dev, (GPSL1CA(),), seg; tracking_loop)
     shifts = receiver_correlator_sample_offsets(GPSL1CA(), ION_FS)
     commands = command_ring(seg)

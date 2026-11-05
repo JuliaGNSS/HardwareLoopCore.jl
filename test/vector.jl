@@ -14,6 +14,8 @@ RecordingTrackingLoop() =
     RecordingTrackingLoop(DelayCompensatedTrackingLoop(), NamedTuple{(:prn, :code_phase, :sample_index),Tuple{Int,Float64,Int}}[])
 TrackingLoops.init_loop_state(l::RecordingTrackingLoop, signal::AbstractGNSSSignal, carrier, code) =
     init_loop_state(l.loop, signal, carrier, code)
+TrackingLoops.calc_carrier_doppler_pull_in_range(l::RecordingTrackingLoop, signal::AbstractGNSSSignal) =
+    calc_carrier_doppler_pull_in_range(l.loop, signal)
 function TrackingLoops.step_loop!(l::RecordingTrackingLoop, loop_state, post_correlation_state::PostCorrelationState,
                                   nco_history, application_sample_index::Int64)
     (; prn, last_code_phase, last_end_sample_index) = post_correlation_state

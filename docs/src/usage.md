@@ -19,8 +19,11 @@ const HLP = HardwareLoopProtocol
 signal = GPSL1CA()
 sampling_freq = 4e6
 dev = SimulatedDevice(signal; sampling_frequency_hz = sampling_freq, num_channels = 2)
-# The segment publishes the driver's band table (rates and intermediate frequencies).
-seg = create_segment(nothing, SegmentConfig(; channel_count = 2, bands = driver_capabilities(dev).bands))
+# The segment publishes the driver's band table (rates and intermediate
+# frequencies) and the tracking loop's carrier Doppler pull-in range per signal,
+# which a receiver sizes its acquisition's Doppler bins from.
+signals = signal_table_entries((signal,))
+seg = create_segment(nothing, SegmentConfig(; channel_count = 2, bands = driver_capabilities(dev).bands, signals))
 core = LoopCore(dev, (signal,), seg)
 core.config.nco_update_interval_samples
 ```
@@ -149,6 +152,8 @@ scalar loops it is `NAV_NONE` and the nav ring stays empty.
 
 ```julia
 tracking_loop = VectorTrackingLoop(GPSL1CA(); scalar_loop = DelayCompensatedTrackingLoop())
+signals = signal_table_entries((GPSL1CA(),); tracking_loop)
+seg = create_segment(nothing, SegmentConfig(; channel_count = 2, bands = driver_capabilities(dev).bands, signals))
 core = LoopCore(dev, (GPSL1CA(),), seg; tracking_loop)
 # … service passes …
 tag, solution = read_nav_snapshot(seg)

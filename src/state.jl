@@ -247,7 +247,9 @@ table, the bands, the protocol segment it publishes into, the timebase and
 the counters. `signals` is the tuple of signal objects this loop can track
 (fixed at construction, so a trimmed binary knows every type it needs);
 `segment` is the `HardwareLoopProtocol.Segment` the receiver attaches to, with
-one event ring per hardware channel of the driver.
+one event ring per hardware channel of the driver, the driver's bands as its band
+table and [`signal_table_entries`](@ref)`(signals; tracking_loop)` as its signal
+table.
 
   - `tracking_loop` — the `TrackingLoops` tracking loop every satellite channel
     steps: any whose `step_loop!` takes an NCO timeline and an application
@@ -348,6 +350,9 @@ function LoopCore(
     band_table(segment) == caps.bands || throw(ArgumentError(
         "the segment's band table differs from the driver's bands (ids, rates, intermediate frequencies, " *
         "RF inputs); create the segment with `bands = driver_capabilities(driver).bands`"))
+    signal_table(segment) == signal_table_entries(signals; tracking_loop) || throw(ArgumentError(
+        "the segment's signal table differs from the tracking loop's pull-in ranges for the core's signals; " *
+        "create the segment with `signals = signal_table_entries(signals; tracking_loop)`"))
     n = caps.num_channels
     reference = first(caps.bands)
     cfg = something(
@@ -397,6 +402,21 @@ function LoopCore(
         0,
     )
 end
+
+"""
+    signal_table_entries(signals; tracking_loop = DelayCompensatedTrackingLoop()) -> Vector{SignalEntry}
+
+The segment's signal table for a core built with `signals` and `tracking_loop`:
+each signal by id, with the carrier Doppler pull-in range TrackingLoops'
+`calc_carrier_doppler_pull_in_range` gives for integrations one code period
+apart, as before bit sync. A receiver sizes its acquisition's Doppler bins from
+it. Pass it as `SegmentConfig`'s `signals`; [`LoopCore`](@ref) refuses a segment
+whose table differs.
+"""
+signal_table_entries(signals::Tuple; tracking_loop::AbstractTrackingLoop = DelayCompensatedTrackingLoop()) = SignalEntry[
+    SignalEntry(get_signal_id(signal), ustrip(Hz, calc_carrier_doppler_pull_in_range(tracking_loop, signal)))
+    for signal in signals
+]
 
 # ── The tracking loop ────────────────────────────────────────────────────────
 

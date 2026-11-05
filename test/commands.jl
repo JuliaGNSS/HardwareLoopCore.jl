@@ -41,7 +41,8 @@ end
 
 @testset "A signal the core serves but the device cannot is refused by the device" begin
     dev = SimulatedDevice(CORE_SYSTEM; sampling_frequency_hz = CORE_FS, num_channels = 2)
-    seg = create_segment(nothing, SegmentConfig(; channel_count = 2, bands = dev.bands))
+    seg = create_segment(nothing, SegmentConfig(; channel_count = 2, bands = dev.bands,
+                                                 signals = signal_table_entries((CORE_SYSTEM, GalileoE1B()))))
     signals = (CORE_SYSTEM, GalileoE1B())
     f = (; dev, seg, core = LoopCore(dev, signals, seg), signals)
     arm!(f, 1, 7; doppler = 0.0, code_phase = 0.0, sequence = 1, signal = "GalileoE1B")

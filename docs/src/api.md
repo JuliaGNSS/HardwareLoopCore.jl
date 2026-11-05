@@ -39,6 +39,7 @@ is_strobe
 
 ```@docs
 LoopCore
+signal_table_entries
 service_pass!
 run!
 take_records!
