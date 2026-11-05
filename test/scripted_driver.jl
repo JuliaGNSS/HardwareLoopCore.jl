@@ -40,7 +40,7 @@ function HardwareLoopCore.read_records!(d::ScriptedDriver, records::Vector{Devic
     n
 end
 
-function HardwareLoopCore.write_word!(d::ScriptedDriver, channel::Integer, carrier::Float64, code::Float64)
+function HardwareLoopCore.write_nco_command!(d::ScriptedDriver, channel::Integer, carrier::Float64, code::Float64)
     d.accept_nco_commands || return false
     push!(d.nco_commands, (Int(channel), d.sample_count, carrier, code))
     true
@@ -77,7 +77,7 @@ function epl_record(channel, prn, sample_end, bit; samples = CORE_INTERVAL, ampl
     for _ = 1:num_ants
         append!(outputs, (prompt / 2, prompt, prompt / 2))
     end
-    DeviceRecord(channel, prn, sample_end, samples, pack_taps(outputs), 3; num_ants, band, code_phase = code_phase)
+    DeviceRecord(channel, prn, sample_end, samples, pack_correlator_outputs(outputs), 3; num_ants, band, code_phase_chips = code_phase)
 end
 
 # Queue `count` one-code-period records on `channel` and the timebase strobes, with

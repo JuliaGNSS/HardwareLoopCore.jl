@@ -44,9 +44,9 @@ end
     @test abs(mean_doppler - r.true_doppler) < 3.0
     @test abs(r.device_code_error) < 0.1
     # A command every NCO update span pre-sync, one per bit after it; nothing landed late.
-    @test r.f.core.words_committed > 500
-    @test r.f.core.words_late == 0
-    @test r.f.core.words_rejected == 0
+    @test r.f.core.nco_commands_committed > 500
+    @test r.f.core.nco_commands_late == 0
+    @test r.f.core.nco_commands_rejected == 0
     # A loop state per NCO update span, and the last one is synchronised, its bit edge
     # and code phase known.
     @test length(r.states) >= 1390
@@ -68,7 +68,7 @@ end
     signs = [sign(b.soft_bit) for (_, b) in r.bits]
     @test all(signs[3:end] .!= signs[2:end-1])
     @test all(b.bit_index == i for (i, (_, b)) in enumerate(r.bits))
-    @test r.f.core.implausible_dumps == 0
+    @test r.f.core.implausible_records == 0
 end
 
 @testset "A CBOC satellite and noise reference read the true C/N₀" begin
@@ -109,15 +109,15 @@ end
     @test seqs == [2, 3, 4, 5, 6]
     @test ev.statuses[1][2].carrier_doppler_hz == 100.0
     @test ev.statuses[4][2].reason == HLP.REJECT_NOT_ARMED
-    @test f.core.config.epoch_length == 8000
-    @test f.core.config.publish_taps
+    @test f.core.config.nco_update_interval_samples == 8000
+    @test f.core.config.publish_correlator_outputs
     @test !f.core.channels.armed[1]
     @test !f.dev.channels[1].active
     @test !f.core.running
 end
 
-@testset "A noise reference hops to a fresh noise probe every noise_rearm_epochs" begin
-    cfg = LoopConfig(; epoch_length = CORE_INTERVAL, noise_rearm_epochs = 50)
+@testset "A noise reference hops to a fresh noise probe every noise_rearm_nco_updates" begin
+    cfg = LoopConfig(; nco_update_interval_samples = CORE_INTERVAL, noise_rearm_nco_updates = 50)
     f = core_fixture(; config = cfg)
     arm!(f, 4, 30; doppler = 3000.0, code_phase = 500.0, signal_index = 0, sequence = 1)
     buf = Vector{ComplexF64}(undef, CORE_INTERVAL)

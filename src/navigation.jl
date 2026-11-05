@@ -13,8 +13,8 @@ _publish_navigation!(::LoopCore, ::AbstractTrackingLoop) = nothing
 
 function _publish_navigation!(core::LoopCore, tracking_loop::VectorTrackingLoop)
     update_index = get_navigation_update_index(tracking_loop)
-    update_index > core.last_nav_cycle || return nothing
-    core.last_nav_cycle = update_index
+    update_index > core.last_nav_update_index || return nothing
+    core.last_nav_update_index = update_index
     # The measurement epoch is on the integrations' time grid, seconds since the origin
     # the band counters share: on the reference band's counter, its sample.
     epoch = get_navigation_elapsed_time(tracking_loop)

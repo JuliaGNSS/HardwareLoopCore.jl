@@ -13,9 +13,9 @@ function core_fixture(; num_channels = 4, record_delay = 0, handover_error = 0.2
                       signal = CORE_SYSTEM)
     dev = SimulatedDevice(
         signal;
-        sampling_freq = CORE_FS,
+        sampling_frequency_hz = CORE_FS,
         num_channels,
-        handover_code_phase_error = handover_error,
+        handover_code_phase_error_chips = handover_error,
         record_delay_samples = record_delay,
     )
     seg = create_segment(

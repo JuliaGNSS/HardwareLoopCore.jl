@@ -56,7 +56,7 @@ a default correlator and bit/secondary-code synchronisation for (GPS L1 C/A, L1C
 BeiDou B1I, B1C, B2a, B2b, B3I). A loop serves the signal types passed to
 [`LoopCore`](@ref) at construction, mixed freely across channels. Secondary
 codes are wiped off once their phase is known, code periods longer than
-`max_integration_time` are stepped in partial integrations, and a
+`max_coherent_integration_time_s` are stepped in partial integrations, and a
 data component can ride on its pilot's NCO commands as a passenger. A
 channel's device records are summed into coherent integrations (Kaplan and
 Hegarty's predetection integrations, *integrations* for short); every
@@ -75,7 +75,7 @@ Current limitations:
 
 - The signal types, the antenna count and the hardware channel count are
   fixed when the core is constructed.
-- One tracking loop per core, chosen when it is built (the `estimator`
+- One tracking loop per core, chosen when it is built (the `tracking_loop`
   keyword of [`LoopCore`](@ref)): by default TrackingLoops'
   `DelayCompensatedTrackingLoop`. Its bandwidths are set for the whole loop;
   an `ArmCommand` carries none.
@@ -89,7 +89,7 @@ Current limitations:
   receiver clock bias, inter-system and inter-frequency biases are not
   published: the solution's time is the receiver clock corrected.
 - A record carries at most five correlators and ten correlator outputs,
-  correlators × antennas ([`MAX_RECORD_TAPS`](@ref)).
+  correlators × antennas ([`MAX_RECORD_CORRELATOR_OUTPUTS`](@ref)).
 - With several antennas, each satellite runs TrackingLoops'
   `DefaultPostCorrFilter`, which takes the last antenna. The noise reference
   measures one density, and the antennas are taken to see equal, uncorrelated

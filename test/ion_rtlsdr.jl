@@ -64,9 +64,9 @@ end
 # 10 ms, arm them and a noise reference, then one service pass per code period.
 function run_ion_vector(file; record_delay_intervals)
     num_channels = length(ION_PRNS) + 1
-    dev = SimulatedDevice(GPSL1CA(); sampling_freq = ION_FS, num_channels,
+    dev = SimulatedDevice(GPSL1CA(); sampling_frequency_hz = ION_FS, num_channels,
                           record_delay_samples = record_delay_intervals * ION_INTERVAL,
-                          intermediate_frequency = ION_INTERMEDIATE_FREQUENCY)
+                          intermediate_frequency_hz = ION_INTERMEDIATE_FREQUENCY)
     seg = create_segment(nothing, SegmentConfig(; channel_count = num_channels, bands = dev.bands))
     # The receiver's side: acquire around the IF the band table publishes.
     initial = open(io -> read_ion_samples!(zeros(ComplexF64, 10ION_INTERVAL), Vector{UInt8}(undef, 20ION_INTERVAL), io), file)
@@ -75,7 +75,7 @@ function run_ion_vector(file; record_delay_intervals)
                        num_coherently_integrated_code_periods = 2, num_noncoherent_integrations = 5,
                        subsample_interpolation = true)
     tracking_loop = VectorTrackingLoop(GPSL1CA(); scalar_loop = DelayCompensatedTrackingLoop(), approximate_year = 2017)
-    core = LoopCore(dev, (GPSL1CA(),), seg; estimator = tracking_loop)
+    core = LoopCore(dev, (GPSL1CA(),), seg; tracking_loop)
     shifts = receiver_correlator_sample_offsets(GPSL1CA(), ION_FS)
     commands = command_ring(seg)
     for (ch, acq) in enumerate(acquired)
@@ -103,7 +103,7 @@ function run_ion_vector(file; record_delay_intervals)
             correlate_chunk!(dev, buf)
             allocated = @allocated service_pass!(core; wait_ms = 0)
             # The device's log of every NCO command it took, which would grow.
-            empty!(dev.words)
+            empty!(dev.nco_commands)
             # Warm once the filter has run an update past the one that seeded it
             # (the navigation processor sizes its member report on those two):
             # from then on every pass — the updates, the UKF and the nav publish
@@ -132,8 +132,8 @@ end
 @testset "Vector tracking on the ION RTL-SDR recording ($delay-interval record delay)" for delay in (0, 2)
     r = run_ion_vector(ion_recording(); record_delay_intervals = delay)
     @test !isempty(r.solutions)
-    @test r.core.words_late == 0
-    @test r.core.words_rejected == 0
+    @test r.core.nco_commands_late == 0
+    @test r.core.nco_commands_rejected == 0
     @test consumer_lost(nav_ring(r.seg)) == 0
     # The filter seeds from the navigation processor's first scalar fix (the
     # navigation data takes some 30 s to decode) and runs to the end.

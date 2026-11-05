@@ -14,7 +14,7 @@ A driver implements these methods:
 |---|---|---|
 | [`driver_capabilities`](@ref)`(d)` | once, when the core is built | the channel count, the most correlators per record, the antennas and the band table |
 | [`read_records!`](@ref)`(d, records)` | every pass | appends every new [`DeviceRecord`](@ref) and returns how many; never blocks |
-| [`write_word!`](@ref)`(d, ch, carrier_doppler_hz, code_doppler_hz)` | after an NCO update span that stepped `ch` closes | commits the NCO command, effective on the next sample |
+| [`write_nco_command!`](@ref)`(d, ch, carrier_doppler_hz, code_doppler_hz)` | after an NCO update span that stepped `ch` closes | commits the NCO command, effective on the next sample |
 | [`arm!`](@ref)`(d, ch, spec)` | on an arm command, and on a noise-reference re-arm | programs the replica in the [`ArmSpec`](@ref); returns [`ARM_ACCEPTED`](@ref) or [`arm_rejected`](@ref)`(reason)` |
 | [`release!`](@ref)`(d, ch)` | on a release command, or a failed arm | stops the channel |
 | [`assignment_start`](@ref)`(d, ch)` | every pass while an arm is unconfirmed, and per record | the sample the current assignment took effect at |
@@ -33,7 +33,7 @@ Each band in [`DriverCapabilities`](@ref) is a `BandEntry`, and its
 `intermediate_frequency_hz` is where a signal at zero Doppler sits in the band's
 samples. The core and the receiver deal in Dopplers only: the driver runs every
 carrier NCO of the band at that IF plus the Doppler the core commands, in
-[`arm!`](@ref) and [`write_word!`](@ref) alike.
+[`arm!`](@ref) and [`write_nco_command!`](@ref) alike.
 
 Report the IF the front end actually produces, including any fixed offset its
 tuning leaves. An RTL-SDR's LO synthesizer, for one, lands a fixed number of Hz
@@ -51,7 +51,7 @@ same IF from the segment, for example to acquire around it.
   index at the *end* of the integration, the number of samples integrated, and
   correlator outputs, the sums on the software correlator's scale (see
   [Amplitudes](@ref)) from the latest replica to the earliest, antenna-major
-  (pack them with [`pack_taps`](@ref)). If the device knows the replica's code phase at the end
+  (pack them with [`pack_correlator_outputs`](@ref)). If the device knows the replica's code phase at the end
   of the integration, report it in chips; it pins down the absolute code phase
   the receiver forms pseudoranges from. Otherwise leave it `NaN`.
 - A **timebase strobe** ([`strobe_record`](@ref)): a marker on the reference
@@ -67,25 +67,25 @@ core sums them up to the boundary.
 
 A dump must carry as many correlators as the core's correlator bank expects
 for the signal (three for the default early–prompt–late correlator bank);
-dumps with another count are counted in `tap_layout_mismatches` and
+dumps with another count are counted in `correlator_layout_mismatches` and
 dropped.
 
 ## Timing
 
-The sample index of a record, the `valid_at_sample` of an [`ArmSpec`](@ref),
+The sample index of a record, the `application_sample_index` of an [`ArmSpec`](@ref),
 [`assignment_start`](@ref) and [`sample_count`](@ref) all count the same
 free-running device samples on the channel's band. Band 1 is the reference:
 its counter is the receiver timebase, and other bands are scaled onto it by
 their sampling frequencies.
 
-An arm describes the satellite at `valid_at_sample`, which may lie in the
+An arm describes the satellite at `application_sample_index`, which may lie in the
 past: the device propagates the code phase to the sample it actually starts
 at, and reports that sample through [`assignment_start`](@ref). Until then it
 returns `typemax(Int64)`, and the core drops the channel's records as stale. If
 the device cannot start the assignment after all, it returns `typemin(Int64)`;
 the core rejects the arm towards the receiver and releases the channel.
 
-A command written with [`write_word!`](@ref) applies from the device's
+A command written with [`write_nco_command!`](@ref) applies from the device's
 next sample. The core reads [`sample_count`](@ref) right after the write and
 confirms the command in the channel's NCO timeline at the sample it really
 took effect at, so a record that straddles a command change is credited with

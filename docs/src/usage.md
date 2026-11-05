@@ -18,11 +18,11 @@ const HLP = HardwareLoopProtocol
 
 signal = GPSL1CA()
 sampling_freq = 4e6
-dev = SimulatedDevice(signal; sampling_freq = sampling_freq, num_channels = 2)
+dev = SimulatedDevice(signal; sampling_frequency_hz = sampling_freq, num_channels = 2)
 # The segment publishes the driver's band table (rates and intermediate frequencies).
 seg = create_segment(nothing, SegmentConfig(; channel_count = 2, bands = driver_capabilities(dev).bands))
 core = LoopCore(dev, (signal,), seg)
-core.config.epoch_length
+core.config.nco_update_interval_samples
 ```
 
 The NCO update interval defaults to one primary code period of the
@@ -92,7 +92,7 @@ for c in 0:1499
     correlate_chunk!(dev, synthesize!(buf, 4000c))
     service_pass!(core; wait_ms = 0)
 end
-(dev.channels[1].carrier_doppler, core.words_committed)
+(dev.channels[1].carrier_doppler, core.nco_commands_committed)
 ```
 
 The loop has pulled the device's carrier NCO from the handover's 1190 Hz to
@@ -149,7 +149,7 @@ scalar loops it is `NAV_NONE` and the nav ring stays empty.
 
 ```julia
 tracking_loop = VectorTrackingLoop(GPSL1CA(); scalar_loop = DelayCompensatedTrackingLoop())
-core = LoopCore(dev, (GPSL1CA(),), seg; estimator = tracking_loop)
+core = LoopCore(dev, (GPSL1CA(),), seg; tracking_loop)
 # … service passes …
 tag, solution = read_nav_snapshot(seg)
 solution.position_ecef_m, solution.flags & HLP.NAV_VECTOR_TRACKING_ACTIVE != 0
@@ -167,15 +167,15 @@ starves.
 ## Diagnostics
 
 The core counts what went wrong instead of throwing on the service path. Among
-the counters on a [`LoopCore`](@ref): `stale_dumps` (records for a channel that
+the counters on a [`LoopCore`](@ref): `stale_records` (records for a channel that
 was free, re-armed or not yet confirmed), `lost_record_gaps` (records that
-never arrived), `words_late` and `words_rejected`,
+never arrived), `nco_commands_late` and `nco_commands_rejected`,
 `dropped_records` (ingest buffer full), and `latency_hist`, a histogram of the
 record-to-command latency over
 [`LATENCY_EDGES_US`](@ref). In vector mode, `nav_events_published` counts the
-nav ring's events and `max_nav_cycle_ns` is the longest pass that ran a
+nav ring's events and `max_nav_update_ns` is the longest pass that ran a
 navigation update.
 
 ```@example usage
-(core.stale_dumps, core.lost_record_gaps, core.words_late, core.max_record_age_us)
+(core.stale_records, core.lost_record_gaps, core.nco_commands_late, core.max_record_age_us)
 ```

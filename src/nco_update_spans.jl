@@ -8,10 +8,10 @@
 # The device sample the NCO commands computed in this pass are predicted to take
 # effect at, on the reference counter: a command is written before the pass
 # ends, so it is the counter read at the start of the pass plus the configured
-# NCO command delay — never before the newest record seen. `commit_words!` confirms
+# NCO command delay — never before the newest record seen. `commit_nco_commands!` confirms
 # each command at the sample it really took effect at.
 @inline function _predict_application_sample(core::LoopCore, boundary::Int64, now_reference::Int64)
-    max(now_reference, core.latest_sample_index) + core.config.commit_lead_samples
+    max(now_reference, core.latest_sample_index) + core.config.nco_command_delay_samples
 end
 
 # The carrier-phase offset (cycles) of the signal whose loop steers the
@@ -124,7 +124,7 @@ function _emit_integration!(core::LoopCore, bank::ChannelBank, ch::Int)
     if owner != 0 && (!core.loop_open || _is_vector(core))
         application_sample_index = _to_band(core, T.band[ch], core.application_sample_index) + offset
         loop_state, carrier, code =
-            step_loop!(core.estimator, T.loop_state[owner], state, timeline, application_sample_index)
+            step_loop!(core.tracking_loop, T.loop_state[owner], state, timeline, application_sample_index)
         T.loop_state[owner] = loop_state
         if owner == ch
             T.carrier_doppler[ch] = ustrip(Hz, uconvert(Hz, carrier))
@@ -158,7 +158,7 @@ function _emit_integration!(core::LoopCore, bank::ChannelBank, ch::Int)
         ),
     )
     core.events_published += 1
-    if core.config.publish_taps || T.want_correlator_outputs[ch]
+    if core.config.publish_correlator_outputs || T.want_correlator_outputs[ch]
         publish!(
             ring,
             EventTag(HardwareLoopProtocol.EVENT_CORRELATOR_OUTPUTS, ch, sample_end; band = T.band[ch], prn = T.prn[ch],
@@ -212,12 +212,12 @@ end
 # The correlator bank's outputs as the fixed tuple a `CorrelatorOutputsEvent` carries.
 @inline function _pack_correlator_outputs(correlator_bank::AbstractCorrelatorBank{1})
     outputs = get_correlator_outputs(correlator_bank)
-    ntuple(i -> i <= length(outputs) ? ComplexF64(outputs[i]) : complex(0.0, 0.0), Val(MAX_RECORD_TAPS))
+    ntuple(i -> i <= length(outputs) ? ComplexF64(outputs[i]) : complex(0.0, 0.0), Val(MAX_RECORD_CORRELATOR_OUTPUTS))
 end
 @inline function _pack_correlator_outputs(correlator_bank::AbstractCorrelatorBank{M}) where {M}
     outputs = get_correlator_outputs(correlator_bank)
     N = length(outputs)
-    ntuple(Val(MAX_RECORD_TAPS)) do i
+    ntuple(Val(MAX_RECORD_CORRELATOR_OUTPUTS)) do i
         a, k = divrem(i - 1, N)
         (a < M && k < N) ? ComplexF64(outputs[k+1][a+1]) : complex(0.0, 0.0)
     end
@@ -365,7 +365,7 @@ function _schedule_nco_commands!(core::LoopCore)
         code = T.code_doppler[source]
         application_sample_index = _to_band(core, T.band[ch], core.application_sample_index)
         if !(isfinite(carrier) && isfinite(code))
-            core.words_rejected += 1
+            core.nco_commands_rejected += 1
             continue
         end
         T.scheduled_nco_command_sample_index[ch] = application_sample_index
@@ -393,7 +393,7 @@ function _propagate_passenger_commands!(core::LoopCore)
 end
 
 """
-    commit_words!(core) -> Int
+    commit_nco_commands!(core) -> Int
 
 Write every NCO command the closed spans scheduled, right now, and return how many were
 committed. The device applies a command on the sample after the write, so the
@@ -401,7 +401,7 @@ sample counter read straight after it is where the command took effect; the
 channel's timeline confirms it at that sample, and a command taking effect
 more than an interval past its prediction is counted late.
 """
-function commit_words!(core::LoopCore)
+function commit_nco_commands!(core::LoopCore)
     T = core.channels
     committed = 0
     for ch = 1:core.num_channels
@@ -409,14 +409,14 @@ function commit_words!(core::LoopCore)
         due = T.scheduled_nco_command_sample_index[ch]
         due == typemin(Int64) && continue
         T.scheduled_nco_command_sample_index[ch] = typemin(Int64)
-        if write_word!(core.driver, ch, T.scheduled_carrier_doppler[ch], T.scheduled_code_doppler[ch])
+        if write_nco_command!(core.driver, ch, T.scheduled_carrier_doppler[ch], T.scheduled_code_doppler[ch])
             committed += 1
-            core.words_committed += 1
+            core.nco_commands_committed += 1
             actual = sample_count(core.driver, T.band[ch])
             confirm_command!(T.nco_timeline[ch], due, actual)
-            actual - due > core.config.epoch_length && (core.words_late += 1)
+            actual - due > core.config.nco_update_interval_samples && (core.nco_commands_late += 1)
         else
-            core.words_rejected += 1
+            core.nco_commands_rejected += 1
         end
     end
     committed
@@ -469,21 +469,21 @@ end
     is_strobe(record) ? record.sample_index : _to_reference(core, Int(record.band), record.sample_index)
 
 # Whether a record's sample index may move the timebase. One record cannot move
-# it further than `max_epoch_clock_advance`; a jump that large has to be
+# it further than `max_timebase_advance_samples`; a jump that large has to be
 # corroborated by a second record.
 function _is_plausible_index!(core::LoopCore, sample_index::Int64)
     if core.latest_sample_index == typemin(Int64) ||
-       sample_index - core.latest_sample_index <= core.config.max_epoch_clock_advance
+       sample_index - core.latest_sample_index <= core.config.max_timebase_advance_samples
         core.implausible_index_candidate = typemin(Int64)
         return true
     end
     if core.implausible_index_candidate != typemin(Int64) &&
-       abs(sample_index - core.implausible_index_candidate) <= core.config.max_epoch_clock_advance
+       abs(sample_index - core.implausible_index_candidate) <= core.config.max_timebase_advance_samples
         core.implausible_index_candidate = typemin(Int64)
         return true
     end
     core.implausible_index_candidate = sample_index
-    core.implausible_dumps += 1
+    core.implausible_records += 1
     false
 end
 
@@ -514,13 +514,13 @@ function take_records!(core::LoopCore)
         for record in pending
             first_index = min(first_index, _timebase_sample(core, record))
         end
-        core.next_nco_update_boundary = first_index + core.config.epoch_length
+        core.next_nco_update_boundary = first_index + core.config.nco_update_interval_samples
     end
     taken
 end
 
 """
-    fold_closed_epochs!(core, now_reference) -> Int
+    close_nco_update_spans!(core, now_reference) -> Int
 
 Close every NCO update span whose records are all in — every record before the boundary is
 ingested, each channel's completed integrations step the loop,
@@ -528,18 +528,18 @@ the code phases are advanced to the boundary, the noise references close their
 span, the loop states are published and the NCO commands are scheduled — and
 return how many.
 `now_reference` is the device counter on the reference band at the start of
-this pass; a span more than `max_backlog_epochs` NCO updates behind it is closed
+this pass; a span more than `max_backlog_nco_updates` NCO updates behind it is closed
 with the loop open.
 """
-function fold_closed_epochs!(core::LoopCore, now_reference::Int64)
+function close_nco_update_spans!(core::LoopCore, now_reference::Int64)
     core.next_nco_update_boundary == typemin(Int64) && return 0
-    interval = core.config.epoch_length
+    interval = core.config.nco_update_interval_samples
     closed = 0
     while core.latest_sample_index >= core.next_nco_update_boundary
         boundary = core.next_nco_update_boundary
         core.application_sample_index = _predict_application_sample(core, boundary, now_reference)
-        core.loop_open = now_reference - boundary > core.config.max_backlog_epochs * interval
-        core.loop_open && (core.skipped_epochs += 1)
+        core.loop_open = now_reference - boundary > core.config.max_backlog_nco_updates * interval
+        core.loop_open && (core.open_loop_nco_updates += 1)
         # Ingest, in arrival order, every pending record that ended before the
         # boundary; keep the rest for the next span.
         pending = core.pending
@@ -579,9 +579,9 @@ function fold_closed_epochs!(core::LoopCore, now_reference::Int64)
         _propagate_passenger_commands!(core)
         _schedule_nco_commands!(core)
         _advance_timelines!(core)
-        _publish_navigation!(core, core.estimator)
+        _publish_navigation!(core, core.tracking_loop)
         core.next_nco_update_boundary = boundary + interval
-        core.epochs_folded += 1
+        core.nco_updates_closed += 1
         closed += 1
     end
     closed

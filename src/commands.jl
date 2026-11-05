@@ -100,7 +100,7 @@ function _arm_in_bank!(bank::ChannelBank, core::LoopCore, ch::Int, cmd::ArmComma
         get_secondary_code_length(signal) > 1 &&
         cmd.secondary_code_mode == HardwareLoopProtocol.SECONDARY_CODE_LOOP_WIPES
     T.loop_state[ch] = init_loop_state(
-        core.estimator,
+        core.tracking_loop,
         signal,
         cmd.carrier_doppler_hz * Hz,
         cmd.code_doppler_hz * Hz,
@@ -215,19 +215,19 @@ function _handle_configure!(core::LoopCore, tag::CommandTag, cmd::ConfigureComma
     end
     cfg = core.config
     _is_set(cmd, HardwareLoopProtocol.CONFIGURE_SET_NCO_UPDATE_INTERVAL) &&
-        (cfg.epoch_length = cmd.nco_update_interval_samples)
+        (cfg.nco_update_interval_samples = cmd.nco_update_interval_samples)
     _is_set(cmd, HardwareLoopProtocol.CONFIGURE_SET_MAX_COHERENT_INTEGRATION_TIME) &&
-        (cfg.max_integration_time = cmd.max_coherent_integration_time_s)
+        (cfg.max_coherent_integration_time_s = cmd.max_coherent_integration_time_s)
     _is_set(cmd, HardwareLoopProtocol.CONFIGURE_SET_NCO_COMMAND_DELAY) &&
-        (cfg.commit_lead_samples = Int64(cmd.nco_command_delay_samples))
+        (cfg.nco_command_delay_samples = Int64(cmd.nco_command_delay_samples))
     _is_set(cmd, HardwareLoopProtocol.CONFIGURE_SET_NUM_CODE_PERIODS_TO_INTEGRATE) &&
-        (cfg.coherent_code_blocks = Int(cmd.num_code_periods_to_integrate))
+        (cfg.num_code_periods_to_integrate = Int(cmd.num_code_periods_to_integrate))
     _is_set(cmd, HardwareLoopProtocol.CONFIGURE_SET_NOISE_REARM_NCO_UPDATES) &&
-        (cfg.noise_rearm_epochs = Int(cmd.noise_rearm_nco_updates))
+        (cfg.noise_rearm_nco_updates = Int(cmd.noise_rearm_nco_updates))
     _is_set(cmd, HardwareLoopProtocol.CONFIGURE_SET_MAX_BACKLOG_NCO_UPDATES) &&
-        (cfg.max_backlog_epochs = Int(cmd.max_backlog_nco_updates))
+        (cfg.max_backlog_nco_updates = Int(cmd.max_backlog_nco_updates))
     _is_set(cmd, HardwareLoopProtocol.CONFIGURE_SET_EVENT_FLAGS) &&
-        (cfg.publish_taps = cmd.event_flags & HardwareLoopProtocol.EVENTS_CORRELATOR_OUTPUTS != 0)
+        (cfg.publish_correlator_outputs = cmd.event_flags & HardwareLoopProtocol.EVENTS_CORRELATOR_OUTPUTS != 0)
     _publish_status!(core, LOOP_STATUS_CHANNEL, sample,
         StatusEvent(HardwareLoopProtocol.STATUS_CONFIGURED, HardwareLoopProtocol.REJECT_NONE, sample, tag.sequence))
     nothing
@@ -337,7 +337,7 @@ function confirm_arms!(core::LoopCore)
 end
 
 # Re-arm each band's noise reference onto a fresh noise probe every
-# `noise_rearm_epochs` NCO updates: the next PRN of the family, a uniform code phase and a
+# `noise_rearm_nco_updates` NCO updates: the next PRN of the family, a uniform code phase and a
 # carrier offset within ±5 kHz, so a chance alignment with a live satellite is
 # one observation in the window rather than the window.
 function _rearm_in_bank!(bank::ChannelBank, core::LoopCore, ch::Int, band_index::Int)
@@ -376,7 +376,7 @@ end
     rearm_noise_references!(core)
 
 Re-arm every band's noise reference that has served
-[`LoopConfig`](@ref)`.noise_rearm_epochs` NCO updates onto a fresh noise probe:
+[`LoopConfig`](@ref)`.noise_rearm_nco_updates` NCO updates onto a fresh noise probe:
 the next PRN of its signal, a pseudo-random code phase and a carrier offset within
 ±5 kHz, so a chance alignment with a live satellite spoils one observation in
 the noise window rather than the window.
@@ -385,7 +385,7 @@ function rearm_noise_references!(core::LoopCore)
     for (band_index, b) in enumerate(core.bands)
         ch = b.noise_channel
         ch == 0 && continue
-        b.noise_nco_updates_since_rearm >= core.config.noise_rearm_epochs || continue
+        b.noise_nco_updates_since_rearm >= core.config.noise_rearm_nco_updates || continue
         with_bank(_rearm_in_bank!, core, ch, core, ch, band_index)
     end
     nothing

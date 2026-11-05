@@ -13,7 +13,7 @@ correlator record it produces, closes the carrier and code loops, and writes
 the new NCO commands back.
 
 - `AbstractLoopDriver` — what the core asks of a device: `read_records!`,
-  `write_word!`, `arm!`, `release!`, `assignment_start`, `sample_count`,
+  `write_nco_command!`, `arm!`, `release!`, `assignment_start`, `sample_count`,
   `driver_capabilities`, optionally `wait_records` / `overflowed_channels!`.
 - `LoopCore` — the loop process's whole state: per-signal channel banks, the
   channel table, the timebase, the noise references, the
@@ -45,7 +45,7 @@ using HardwareLoopCore, HardwareLoopProtocol, GNSSSignals
 const HLP = HardwareLoopProtocol
 
 signal = GPSL1CA()
-dev = SimulatedDevice(signal; sampling_freq = 4e6, num_channels = 4)
+dev = SimulatedDevice(signal; sampling_frequency_hz = 4e6, num_channels = 4)
 # `nothing` backs the segment with a heap buffer; a loop process passes a file
 # path under /dev/shm, which the receiver attaches to. It publishes the driver's
 # band table, intermediate frequencies included.

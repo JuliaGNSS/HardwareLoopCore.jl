@@ -23,7 +23,7 @@ end
           epl_record(1, 7, CORE_INTERVAL + 2000, 1.0),
           strobe_record(4CORE_INTERVAL))
     service_pass!(f.core; wait_ms = 0)
-    @test f.core.stale_dumps == 4
+    @test f.core.stale_records == 4
     @test f.core.channels.stale_records[1] == 2
     @test f.core.channels.records_ingested[1] == 0
     # While a re-arm is not yet confirmed, everything on the channel is stale.
@@ -31,17 +31,17 @@ end
     f.dev.sample_count = 6CORE_INTERVAL
     push!(f.dev.queue, epl_record(1, 7, 5CORE_INTERVAL, 1.0), strobe_record(6CORE_INTERVAL))
     service_pass!(f.core; wait_ms = 0)
-    @test f.core.stale_dumps == 5
+    @test f.core.stale_records == 5
 end
 
 @testset "A record with another number of correlators is not ingested" begin
     f = armed_fixture()
     f.dev.sample_count = 2CORE_INTERVAL
     push!(f.dev.queue,
-          DeviceRecord(1, 7, CORE_INTERVAL, CORE_INTERVAL, pack_taps(ones(ComplexF64, 5)), 5),
+          DeviceRecord(1, 7, CORE_INTERVAL, CORE_INTERVAL, pack_correlator_outputs(ones(ComplexF64, 5)), 5),
           strobe_record(2CORE_INTERVAL))
     service_pass!(f.core; wait_ms = 0)
-    @test f.core.tap_layout_mismatches == 1
+    @test f.core.correlator_layout_mismatches == 1
     @test f.core.channels.records_ingested[1] == 0
 end
 
@@ -112,23 +112,23 @@ end
 @testset "A sample index far ahead moves the timebase only when corroborated" begin
     f = armed_fixture()
     feed_epl!(f, 1, 7, 3)
-    closed = f.core.epochs_folded
-    far = 3CORE_INTERVAL + f.core.config.max_epoch_clock_advance + 10CORE_INTERVAL
+    closed = f.core.nco_updates_closed
+    far = 3CORE_INTERVAL + f.core.config.max_timebase_advance_samples + 10CORE_INTERVAL
     push!(f.dev.queue, strobe_record(far))
     service_pass!(f.core; wait_ms = 0)
-    @test f.core.implausible_dumps == 1
-    @test f.core.epochs_folded == closed
+    @test f.core.implausible_records == 1
+    @test f.core.nco_updates_closed == closed
     # A second, unrelated jump is no corroboration either.
-    push!(f.dev.queue, strobe_record(far + 10 * f.core.config.max_epoch_clock_advance))
+    push!(f.dev.queue, strobe_record(far + 10 * f.core.config.max_timebase_advance_samples))
     service_pass!(f.core; wait_ms = 0)
-    @test f.core.implausible_dumps == 2
+    @test f.core.implausible_records == 2
     # A record close to the last candidate is: the clock jumps.
-    f.dev.sample_count = far + 10 * f.core.config.max_epoch_clock_advance + CORE_INTERVAL
+    f.dev.sample_count = far + 10 * f.core.config.max_timebase_advance_samples + CORE_INTERVAL
     push!(f.dev.queue, strobe_record(f.dev.sample_count))
     service_pass!(f.core; wait_ms = 0)
-    @test f.core.implausible_dumps == 2
+    @test f.core.implausible_records == 2
     @test f.core.latest_sample_index == f.dev.sample_count
-    @test f.core.epochs_folded > closed
+    @test f.core.nco_updates_closed > closed
 end
 
 @testset "Records beyond the pending buffer are dropped" begin
@@ -141,7 +141,7 @@ end
     @test f.core.dropped_records == 6
 end
 
-@testset "A backlog older than max_backlog_epochs is closed with the loop open" begin
+@testset "A backlog older than max_backlog_nco_updates is closed with the loop open" begin
     f = armed_fixture()
     feed_epl!(f, 1, 7, 3)
     drain_events!(f, 1)
@@ -154,7 +154,7 @@ end
     service_pass!(f.core; wait_ms = 0)
     ev = drain_events!(f, 1)
     observation = [s.flags & HLP.STATE_LOOP_OPEN != 0 for (_, s) in ev.states]
-    @test f.core.skipped_epochs == count(observation)
+    @test f.core.open_loop_nco_updates == count(observation)
     # The oldest spans only observe; the recent ones step the loop again.
     @test observation[1] && !observation[end]
     @test length(ev.integrations) == 10
@@ -166,19 +166,19 @@ end
     f.dev.accept_nco_commands = false
     # A record is ingested in the pass after it ends: three records, two NCO commands.
     feed_epl!(f, 1, 7, 3)
-    @test f.core.words_rejected == 2
-    @test f.core.words_committed == 0
+    @test f.core.nco_commands_rejected == 2
+    @test f.core.nco_commands_committed == 0
     f.dev.accept_nco_commands = true
     # A record of NaN correlator outputs steers the loop to NaN: that command is never scheduled.
-    nan_outputs = pack_taps(fill(complex(NaN, NaN), 3))
+    nan_outputs = pack_correlator_outputs(fill(complex(NaN, NaN), 3))
     for k = 4:5
         f.dev.sample_count = k * CORE_INTERVAL
         k == 4 && push!(f.dev.queue, DeviceRecord(1, 7, 4CORE_INTERVAL, CORE_INTERVAL, nan_outputs, 3))
         push!(f.dev.queue, strobe_record(k * CORE_INTERVAL))
         service_pass!(f.core; wait_ms = 0)
     end
-    @test f.core.words_rejected == 3
-    @test f.core.words_committed == 1
+    @test f.core.nco_commands_rejected == 3
+    @test f.core.nco_commands_committed == 1
     @test all(isfinite(w[3]) && isfinite(w[4]) for w in f.dev.nco_commands)
 end
 
