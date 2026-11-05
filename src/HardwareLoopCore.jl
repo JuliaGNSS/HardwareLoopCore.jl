@@ -32,12 +32,18 @@ import Unitful
 using Unitful: uconvert, ustrip, Hz
 using TrackingLoops
 # The documented API TrackingLoops leaves unexported: the correlator building
-# blocks the core sums device records with and the sync event an integration
-# reports.
+# blocks the core sums device records with, the noise density estimator's
+# hardware-host calls and the sync event an integration reports.
 using TrackingLoops:
     AbstractCorrelatorBank,
+    NOISE_DENSITY_READY,
+    NoiseProbe,
     SYNC_LOST,
+    append_noise_correlator_outputs!,
     calc_correlator_sample_offsets,
+    draw_noise_probe,
+    get_noise_correlator_bank,
+    get_noise_density_and_status,
     get_num_correlators,
     max_num_code_periods_to_integrate,
     set_correlator_outputs

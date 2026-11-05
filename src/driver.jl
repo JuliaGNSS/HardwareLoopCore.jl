@@ -190,10 +190,15 @@ The [`ArmOutcome`](@ref) of a refused arm. `reason` is one of
 arm_rejected(reason) = ArmOutcome(false, UInt32(reason))
 
 """
-    DriverCapabilities
+    DriverCapabilities(num_channels, max_correlators, num_ants, bands;
+                       max_correlator_span_samples = typemax(Int))
 
 The device's fixed limits as the core needs them: channels, the most
-correlators its records carry, antennas, and the band table.
+correlators its records carry, antennas, the band table, and the widest span,
+in samples from the earliest to the latest replica, its correlators can be
+placed over (a device that keeps a replica history of a few dozen samples
+limits it; no limit by default). The core places a noise reference's
+correlators within that span.
 
 Each band's `BandEntry` carries its `intermediate_frequency_hz`: where a signal
 at zero Doppler sits in the band's samples, including any fixed offset the
@@ -207,7 +212,11 @@ struct DriverCapabilities
     max_correlators::Int
     num_ants::Int
     bands::Vector{BandEntry}
+    max_correlator_span_samples::Int
 end
+
+DriverCapabilities(num_channels, max_correlators, num_ants, bands; max_correlator_span_samples = typemax(Int)) =
+    DriverCapabilities(num_channels, max_correlators, num_ants, bands, max_correlator_span_samples)
 
 """
     read_records!(driver, records::Vector{DeviceRecord}) -> Int

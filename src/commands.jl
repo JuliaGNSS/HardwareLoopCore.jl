@@ -105,6 +105,13 @@ function _arm_in_bank!(bank::ChannelBank, core::LoopCore, ch::Int, cmd::ArmComma
         cmd.carrier_doppler_hz * Hz,
         cmd.code_doppler_hz * Hz,
     )
+    # A noise reference is programmed with TrackingLoops' noise correlator bank,
+    # whose correlators sit far enough apart for their outputs to be
+    # independent, whatever correlators the arm carries; its records are never
+    # published.
+    correlator_sample_offsets, num_correlators = cmd.signal_index == 0 ?
+        _noise_correlator_sample_offsets(core.bands[T.band[ch]], T.sampling_frequency[ch], signal) :
+        (cmd.correlator_sample_offsets, Int(cmd.num_correlators))
     # The band's entry says where the channel's samples come from and at what rate.
     entry = core.bands[T.band[ch]].entry
     spec = ArmSpec(
@@ -114,8 +121,8 @@ function _arm_in_bank!(bank::ChannelBank, core::LoopCore, ch::Int, cmd::ArmComma
         cmd.code_doppler_hz,
         cmd.code_phase_chips,
         cmd.application_sample_index,
-        cmd.correlator_sample_offsets,
-        Int(cmd.num_correlators),
+        correlator_sample_offsets,
+        num_correlators,
         Int(cmd.band),
         Int(entry.rf_input),
         Int(entry.device_index),
@@ -139,6 +146,9 @@ function _handle_arm!(core::LoopCore, tag::CommandTag, cmd::ArmCommand)
     end
     band = Int(cmd.band)
     1 <= band <= length(core.bands) || return _reject!(core, tag, HardwareLoopProtocol.REJECT_BAD_CONFIG)
+    # A noise reference needs its correlators a chip apart, within the device's span.
+    cmd.signal_index == 0 && !_is_noise_correlator_spacing_usable(core.bands[band]) &&
+        return _reject!(core, tag, HardwareLoopProtocol.REJECT_BAD_CONFIG)
     1 <= cmd.num_correlators <= 5 ||
         return _reject!(core, tag, HardwareLoopProtocol.REJECT_BAD_CONFIG)
     # A noise reference may only be re-pointed by a release; a satellite channel
@@ -175,9 +185,9 @@ function _handle_arm!(core::LoopCore, tag::CommandTag, cmd::ArmCommand)
         b = core.bands[band]
         b.noise_channel = ch
         b.noise_prn = Int(cmd.prn)
+        b.noise_code_phase = cmd.code_phase_chips
+        b.noise_carrier_doppler = cmd.carrier_doppler_hz
         b.noise_nco_updates_since_rearm = 0
-        b.noise_power = 0.0
-        b.noise_looks = 0
     elseif cmd.signal_index == 1
         _link_passengers!(core, cmd.group_key, Int(cmd.prn), ch)
     else
@@ -337,49 +347,58 @@ function confirm_arms!(core::LoopCore)
 end
 
 # Re-arm each band's noise reference onto a fresh noise probe every
-# `noise_rearm_nco_updates` NCO updates: the next PRN of the family, a uniform code phase and a
-# carrier offset within ±5 kHz, so a chance alignment with a live satellite is
-# one observation in the window rather than the window.
+# `noise_rearm_nco_updates` NCO updates: TrackingLoops' `draw_noise_probe` draws
+# it from the band's noise estimator — the next PRN the signal has a code for, a
+# uniform code phase and a carrier within the estimator's dither of the
+# intermediate frequency.
 function _rearm_in_bank!(bank::ChannelBank, core::LoopCore, ch::Int, band_index::Int)
     b = core.bands[band_index]
     T = core.channels
     signal = bank.signal
-    num_prns = size(get_codes(signal), 2)
-    prn = mod(b.noise_prn, num_prns) + 1
-    code_phase = _next_uniform!(b) * get_code_length(signal)
-    carrier = (_next_uniform!(b) * 2 - 1) * 5000.0
+    interm_freq = b.entry.intermediate_frequency_hz
+    probe = draw_noise_probe(b.noise_estimator, signal, interm_freq * Hz)
+    carrier_doppler = ustrip(Hz, probe.carrier_frequency) - interm_freq
     now = sample_count(core.driver, band_index)
+    correlator_sample_offsets, num_correlators = _noise_correlator_sample_offsets(b, T.sampling_frequency[ch], signal)
     spec = ArmSpec(
-        signal, prn, carrier, 0.0, code_phase, now,
-        _template_correlator_sample_offsets(bank.template, T.sampling_frequency[ch], signal), get_num_correlators(bank.template),
+        signal, probe.prn, carrier_doppler, 0.0, probe.code_phase, now, correlator_sample_offsets, num_correlators,
         band_index, Int(b.entry.rf_input), Int(b.entry.device_index), T.sampling_frequency[ch],
     )
     outcome = arm!(core.driver, ch, spec)
     outcome.accepted || return nothing
-    b.noise_prn = prn
-    T.prn[ch] = prn
+    b.noise_prn = probe.prn
+    b.noise_code_phase = probe.code_phase
+    b.noise_carrier_doppler = carrier_doppler
+    T.prn[ch] = probe.prn
     T.confirmed[ch] = false
     b.noise_nco_updates_since_rearm = 0
-    b.noise_power = 0.0
-    b.noise_looks = 0
     nothing
 end
 
-# The template correlator bank's quantised sample offsets at the channel's
-# rate, as the fixed tuple an arm carries.
+# A correlator bank's quantised sample offsets at the channel's rate, as the
+# fixed tuple an arm carries.
 function _template_correlator_sample_offsets(template::AbstractCorrelatorBank, sampling_freq::Float64, signal)
     offsets = calc_correlator_sample_offsets(template, sampling_freq, _chip_rate_hz(signal))
     ntuple(i -> i <= length(offsets) ? Int32(offsets[i]) : Int32(0), Val(5))
+end
+
+# The correlators a band's noise reference is programmed with: its noise
+# correlator bank's sample offsets, and how many.
+function _noise_correlator_sample_offsets(band::BandState, sampling_freq::Float64, signal)
+    correlator_bank = get_noise_correlator_bank(band.noise_estimator)
+    offsets = _template_correlator_sample_offsets(correlator_bank, sampling_freq, signal)
+    offsets, get_num_correlators(correlator_bank)
 end
 
 """
     rearm_noise_references!(core)
 
 Re-arm every band's noise reference that has served
-[`LoopConfig`](@ref)`.noise_rearm_nco_updates` NCO updates onto a fresh noise probe:
-the next PRN of its signal, a pseudo-random code phase and a carrier offset within
-±5 kHz, so a chance alignment with a live satellite spoils one observation in
-the noise window rather than the window.
+[`LoopConfig`](@ref)`.noise_rearm_nco_updates` NCO updates onto a fresh noise
+probe drawn by TrackingLoops' `draw_noise_probe`: the next PRN of its signal, a
+random code phase and a carrier within ±5 kHz. A noise probe that lines up with a visible but
+untracked satellite biases the density for as long as it is parked, so the
+re-arm interval bounds how much of the noise window one such alignment spoils.
 """
 function rearm_noise_references!(core::LoopCore)
     for (band_index, b) in enumerate(core.bands)

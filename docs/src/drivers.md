@@ -27,6 +27,19 @@ and optionally:
 | [`wait_records`](@ref)`(d, timeout_ms)` | returns at once (the service loop polls) |
 | [`overflowed_channels!`](@ref)`(d)` | `0` (not read by the core yet) |
 
+## Correlator span
+
+A device that keeps a short replica history can place its correlators only so
+far apart. It reports the widest span, in samples from the earliest to the
+latest replica, as [`DriverCapabilities`](@ref)'s `max_correlator_span_samples`.
+The core places a band's noise reference correlators within it: TrackingLoops'
+three noise correlators 1.5 chips apart where they fit, else as far apart as the
+span allows at the slowest chip rate of the band's signals (±16 samples, 1.33
+chips, for a 32-sample span at 12.276 MHz). Below one chip their outputs are
+correlated, so the core refuses a noise reference on that band and publishes no
+C/N₀ there. The satellites' correlators are the receiver's: an arm whose
+offsets the device cannot place is refused by the driver.
+
 ## Intermediate frequency
 
 Each band in [`DriverCapabilities`](@ref) is a `BandEntry`, and its
@@ -103,6 +116,6 @@ and ≈19.9 for the integer CBOC table Tracking.jl correlates with; `get_code`
 itself is unit RMS). Only the driver knows its device's replica, so it divides
 the raw sums by its carrier table's gain (e.g. 127 for a ±127 table) times its
 code table's RMS over the signal's code amplitude; the receiver declares no
-amplitudes. TrackingLoops divides the signal's code amplitude out of a
-satellite's prompt, and the core out of the noise reference's density, so the
-C/N₀ is independent of the device's scale and of the signal's modulation.
+amplitudes. TrackingLoops then divides the signal's code amplitude out of a
+satellite's prompt and out of the noise reference's density alike, so the C/N₀
+is independent of the device's scale and of the signal's modulation.

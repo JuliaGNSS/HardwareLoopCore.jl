@@ -103,6 +103,28 @@ end
     @test f.core.bands[1].noise_channel == 0
 end
 
+@testset "A noise reference's correlators fit the device's correlator span" begin
+    # A 32-sample span at 12.276 MHz, 12 samples a chip: TrackingLoops' ±1.5 chips
+    # would need 36, so the core places them ±16 samples (1.33 chips) apart, still
+    # over a chip, where their outputs are independent.
+    sampling_freq = 12.276e6
+    f = scripted_fixture(; bands = [BandEntry("L1", sampling_freq)], max_correlator_span_samples = 32)
+    arm!(f, 2, 30; doppler = 0.0, code_phase = 0.0, sequence = 1, signal_index = 0)
+    service_pass!(f.core; wait_ms = 0)
+    @test only(statuses(f, 2)).code == HLP.STATUS_ARMED
+    spec = last(only(f.dev.arms))
+    offsets = sort(collect(spec.correlator_sample_offsets[1:spec.num_correlators]))
+    @test offsets[end] - offsets[1] <= 32
+    @test minimum(diff(offsets)) >= sampling_freq / 1.023e6
+    # A 16-sample span cannot hold them a chip apart: the noise arm is refused.
+    g = scripted_fixture(; bands = [BandEntry("L1", sampling_freq)], max_correlator_span_samples = 16)
+    arm!(g, 2, 30; doppler = 0.0, code_phase = 0.0, sequence = 1, signal_index = 0)
+    service_pass!(g.core; wait_ms = 0)
+    s = only(statuses(g, 2))
+    @test s.code == HLP.STATUS_ARM_REJECTED && s.reason == HLP.REJECT_BAD_CONFIG
+    @test isempty(g.dev.arms)
+end
+
 @testset "Releasing a channel that does not exist is refused" begin
     f = scripted_fixture()
     publish!(command_ring(f.seg), CommandTag(HLP.COMMAND_RELEASE, 9, 1), ReleaseCommand())
