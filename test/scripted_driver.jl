@@ -18,16 +18,18 @@ mutable struct ScriptedDriver <: AbstractLoopDriver
     nco_commands::Vector{Tuple{Int,Int64,Float64,Float64}}
     releases::Vector{Int}
     waits::Int
+    max_correlator_span_samples::Int
 end
 
-function ScriptedDriver(; num_channels = 4, num_ants = 1, bands = [BandEntry("L1", CORE_FS)])
+function ScriptedDriver(; num_channels = 4, num_ants = 1, bands = [BandEntry("L1", CORE_FS)],
+                        max_correlator_span_samples = typemax(Int))
     ScriptedDriver(num_ants, bands, 0, DeviceRecord[], fill(typemax(Int64), num_channels),
                    ARM_ACCEPTED, true, true, Tuple{Int,ArmSpec}[], Tuple{Int,Int64,Float64,Float64}[],
-                   Int[], 0)
+                   Int[], 0, max_correlator_span_samples)
 end
 
 HardwareLoopCore.driver_capabilities(d::ScriptedDriver) =
-    DriverCapabilities(length(d.starts), 5, d.num_ants, d.bands)
+    DriverCapabilities(length(d.starts), 5, d.num_ants, d.bands; d.max_correlator_span_samples)
 HardwareLoopCore.sample_count(d::ScriptedDriver, band::Integer) =
     round(Int64, d.sample_count * d.bands[band].sampling_frequency_hz / d.bands[1].sampling_frequency_hz)
 HardwareLoopCore.assignment_start(d::ScriptedDriver, channel::Integer) = d.starts[channel]
@@ -61,8 +63,9 @@ end
 
 # A core over a scripted driver and a heap segment.
 function scripted_fixture(signals = (CORE_SYSTEM,); num_channels = 4, num_ants = 1,
-                          bands = [BandEntry("L1", CORE_FS)], config = nothing, kwargs...)
-    dev = ScriptedDriver(; num_channels, num_ants, bands)
+                          bands = [BandEntry("L1", CORE_FS)], config = nothing,
+                          max_correlator_span_samples = typemax(Int), kwargs...)
+    dev = ScriptedDriver(; num_channels, num_ants, bands, max_correlator_span_samples)
     tracking_loop = get(kwargs, :tracking_loop, DelayCompensatedTrackingLoop())
     seg = create_segment(nothing, SegmentConfig(; channel_count = num_channels, bands,
                                                  signals = signal_table_entries(signals; tracking_loop)))

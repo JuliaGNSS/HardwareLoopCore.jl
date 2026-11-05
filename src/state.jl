@@ -110,56 +110,39 @@ function ChannelBank(signal::AbstractGNSSSignal, num_channels::Integer, num_ants
 end
 
 """
-    BandState
+    BandState{E}
 
 One RF band the loop serves: its entry in the band table, the scale from its
 sample counter onto the reference band's, and its noise reference — the
-hardware channel (0 for none), the noise probe PRN it replicates, the pooled `Σ|b|²`
-of this span's looks and their count, and the NCO updates since the last re-arm.
+hardware channel (0 for none), the noise probe it replicates (PRN, code phase
+and carrier Doppler at the arm), the NCO updates since the last re-arm, and
+TrackingLoops' `CorrelatorNoiseDensityEstimator`, whose sliding window every
+record of the noise reference is appended to.
 """
-mutable struct BandState
+mutable struct BandState{E<:CorrelatorNoiseDensityEstimator}
     const entry::BandEntry
     const timebase_scale::Float64   # reference samples per one of this band's samples
+    const noise_estimator::E
+    const noise_correlator_spacing::Float64  # chips from the prompt
     noise_channel::Int
     noise_prn::Int
-    noise_power::Float64
-    noise_looks::Int
-    noise_samples_per_look::Int
+    noise_code_phase::Float64       # chips, at the arm
+    noise_carrier_doppler::Float64  # Hz off the band's intermediate frequency
     noise_nco_updates_since_rearm::Int
-    noise_density::Float64          # the window's mean density, 1/Hz, 0 for none
-    noise_density_ready::Bool
-    noise_window::Vector{Float64}   # ring of per-span densities
-    noise_window_count::Int
-    noise_window_index::Int
-    noise_rng::UInt64               # LCG state for the noise probe dither
 end
 
-const NOISE_WINDOW_LENGTH = 1000
-
-function BandState(entry::BandEntry, reference_sampling_freq::Float64)
+function BandState(entry::BandEntry, reference_sampling_freq::Float64, num_ants::NumAnts, noise_correlator_spacing::Float64)
     BandState(
         entry,
         reference_sampling_freq / entry.sampling_frequency_hz,
+        CorrelatorNoiseDensityEstimator(; num_ants, early_late_to_prompt_spacing = noise_correlator_spacing),
+        noise_correlator_spacing,
         0,
         0,
         0.0,
-        0,
-        0,
-        0,
         0.0,
-        false,
-        zeros(Float64, NOISE_WINDOW_LENGTH),
         0,
-        0,
-        0x9E3779B97F4A7C15,
     )
-end
-
-# A small linear congruential generator for the noise reference's dither:
-# `Random` is neither needed nor wanted in a trimmed binary.
-@inline function _next_uniform!(band::BandState)
-    band.noise_rng = band.noise_rng * 6364136223846793005 + 1442695040888963407
-    (band.noise_rng >> 11) * (1.0 / 9007199254740992.0)
 end
 
 # Per-channel scalar state, all fixed-size vectors indexed by hardware channel.
@@ -268,11 +251,11 @@ table.
 
 Drive it with [`service_pass!`](@ref) or [`run!`](@ref).
 """
-mutable struct LoopCore{D<:AbstractLoopDriver,Banks<:Tuple,E<:AbstractTrackingLoop,CT<:ChannelTable}
+mutable struct LoopCore{D<:AbstractLoopDriver,Banks<:Tuple,E<:AbstractTrackingLoop,CT<:ChannelTable,BS<:BandState}
     const driver::D
     const banks::Banks
     const channels::CT
-    const bands::Vector{BandState}
+    const bands::Vector{BS}
     const segment::Segment
     const config::LoopConfig
     const tracking_loop::E
@@ -378,7 +361,8 @@ function LoopCore(
         driver,
         banks,
         ChannelTable(n, template),
-        [BandState(entry, reference.sampling_frequency_hz) for entry in caps.bands],
+        [BandState(entry, reference.sampling_frequency_hz, num_ants, _noise_correlator_spacing(entry, signals, caps))
+         for entry in caps.bands],
         segment,
         cfg,
         tracking_loop,
@@ -402,6 +386,28 @@ function LoopCore(
         0,
     )
 end
+
+# The spacing, in chips from the prompt, of a band's noise correlators:
+# TrackingLoops' default where the device can place the three of them, else the
+# widest its correlator span allows at the slowest chip rate the band's signals
+# have. Below one chip the outputs are correlated, and the band takes no noise
+# reference (see `_is_noise_correlator_spacing_usable`).
+function _noise_correlator_spacing(entry::BandEntry, signals::Tuple, caps::DriverCapabilities)
+    default = CorrelatorNoiseDensityEstimator().early_late_to_prompt_spacing
+    # Reduced over the tuple, not a collected vector of mixed signal types, so a
+    # trimmed build resolves every call.
+    slowest_on_band = minimum(
+        signal -> FixedName(get_band_id(get_band(signal))) == entry.band_id ? Float64(_chip_rate_hz(signal)) : Inf,
+        signals,
+    )
+    slowest_chip_rate = isfinite(slowest_on_band) ? slowest_on_band : Float64(minimum(_chip_rate_hz, signals))
+    max_offset_samples = Float64(caps.max_correlator_span_samples ÷ 2)
+    min(default, max_offset_samples * slowest_chip_rate / entry.sampling_frequency_hz)
+end
+
+# Whether a band's noise correlators sit far enough apart for their outputs to
+# be independent, as the noise window counts them.
+_is_noise_correlator_spacing_usable(band::BandState) = band.noise_correlator_spacing >= 1.0
 
 """
     signal_table_entries(signals; tracking_loop = DelayCompensatedTrackingLoop()) -> Vector{SignalEntry}
