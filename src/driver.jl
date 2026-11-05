@@ -228,7 +228,7 @@ effective on the device's next sample; the driver encodes it into its NCOs'
 words. The carrier NCO runs at the band's intermediate frequency
 ([`DriverCapabilities`](@ref)) plus `carrier_doppler_hz`. Return `false` if the
 device refused the command (e.g. the channel is not running), which the core
-counts as rejected.
+counts as rejected and cancels from the channel's NCO timeline.
 Required for every [`AbstractLoopDriver`](@ref).
 """
 function write_nco_command! end

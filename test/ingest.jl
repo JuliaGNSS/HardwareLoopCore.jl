@@ -168,6 +168,8 @@ end
     feed_epl!(f, 1, 7, 3)
     @test f.core.nco_commands_rejected == 2
     @test f.core.nco_commands_committed == 0
+    # Refused commands are cancelled: the timeline keeps the handover's.
+    @test get_nco_command(f.core.channels.nco_timeline[1], typemax(Int64)) == NCOCommand(100.0Hz, 100.0Hz / 1540)
     f.dev.accept_nco_commands = true
     # A record of NaN correlator outputs steers the loop to NaN: that command is never scheduled.
     nan_outputs = pack_correlator_outputs(fill(complex(NaN, NaN), 3))
