@@ -45,14 +45,14 @@ using TrackingLoops:
 export AbstractLoopDriver,
     DeviceRecord,
     strobe_record,
-    pack_taps,
+    pack_correlator_outputs,
     ArmSpec,
     ArmOutcome,
     ARM_ACCEPTED,
     arm_rejected,
     DriverCapabilities,
     read_records!,
-    write_word!,
+    write_nco_command!,
     arm!,
     release!,
     assignment_start,
@@ -63,8 +63,8 @@ export AbstractLoopDriver,
     LoopCore,
     LATENCY_EDGES_US,
     take_records!,
-    fold_closed_epochs!,
-    commit_words!,
+    close_nco_update_spans!,
+    commit_nco_commands!,
     handle_commands!,
     confirm_arms!,
     service_pass!,
@@ -74,12 +74,12 @@ export AbstractLoopDriver,
     is_strobe,
     overflowed_channels!,
     rearm_noise_references!,
-    MAX_RECORD_TAPS
+    MAX_RECORD_CORRELATOR_OUTPUTS
 
 include("driver.jl")
 include("state.jl")
 include("ingest.jl")
-include("fold.jl")
+include("nco_update_spans.jl")
 include("navigation.jl")
 include("commands.jl")
 include("service.jl")

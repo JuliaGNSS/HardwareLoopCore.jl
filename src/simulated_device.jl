@@ -37,24 +37,24 @@ SimulatedChannel() = SimulatedChannel(
 )
 
 """
-    SimulatedDevice(signals::Tuple; sampling_freq, num_channels = 6,
-                    epoch_length, dump_interval_samples = 0,
-                    handover_code_phase_error = 0.0, record_delay_samples = 0,
-                    intermediate_frequency = 0.0, band_id = get_band_id(get_band(first(signals))))
+    SimulatedDevice(signals::Tuple; sampling_frequency_hz, num_channels = 6,
+                    nco_update_interval_samples, dump_interval_samples = 0,
+                    handover_code_phase_error_chips = 0.0, record_delay_samples = 0,
+                    intermediate_frequency_hz = 0.0, band_id = get_band_id(get_band(first(signals))))
     SimulatedDevice(signal; kwargs...)
 
 A simulated hardware correlator for any of `signals` (one band, one antenna) at
-`sampling_freq`, fed raw samples through [`correlate_chunk!`](@ref) and
-strobing the timebase every `epoch_length` samples, the NCO
+`sampling_frequency_hz`, fed raw samples through [`correlate_chunk!`](@ref) and
+strobing the timebase every `nco_update_interval_samples` samples, the NCO
 update interval (default: one primary code period of the first signal).
 
 `dump_interval_samples` makes it dump *inside* a primary code period as well as
-on the wrap. `handover_code_phase_error` is a deliberate error added to
+on the wrap. `handover_code_phase_error_chips` is a deliberate error added to
 every arm's code phase: real handovers are never exact, and it is what makes
 the code loop's sign observable over a short run. `record_delay_samples` holds
 every record back until the counter is that far past its end — the DMA latency
 of a real device, and the knob the delay-tolerance tests turn.
-`intermediate_frequency` is where the samples' zero Doppler sits, reported
+`intermediate_frequency_hz` is where the samples' zero Doppler sits, reported
 as the band's `intermediate_frequency_hz`: every channel's carrier NCO runs at it
 plus the Doppler the core commands, as a gateware NCO does. Besides a real IF it
 takes a front end whose tuned frequency is off by a fixed amount (an RTL-SDR's
@@ -63,10 +63,10 @@ LO synthesizer lands a fixed number of Hz off).
 mutable struct SimulatedDevice{S<:Tuple} <: AbstractLoopDriver
     const signals::S
     const channels::Vector{SimulatedChannel}
-    const sampling_freq::Float64
-    const epoch_length::Int
+    const sampling_frequency_hz::Float64
+    const nco_update_interval_samples::Int
     const dump_interval_samples::Int
-    const handover_code_phase_error::Float64
+    const handover_code_phase_error_chips::Float64
     const record_delay_samples::Int
     const bands::Vector{BandEntry}
     sample_count::Int64
@@ -75,25 +75,25 @@ mutable struct SimulatedDevice{S<:Tuple} <: AbstractLoopDriver
     const records::Vector{DeviceRecord}
     read_head::Int
     # Every NCO command committed: (channel, device sample it took effect at, carrier, code).
-    const words::Vector{NTuple{4,Float64}}
-    # Every arm accepted, for the tests: (channel, prn, valid_at_sample, sample armed at).
+    const nco_commands::Vector{NTuple{4,Float64}}
+    # Every arm accepted, for the tests: (channel, prn, application_sample_index, sample armed at).
     const arms::Vector{NTuple{4,Int64}}
 end
 
 function SimulatedDevice(
     signals::Tuple{AbstractGNSSSignal,Vararg{AbstractGNSSSignal}};
-    sampling_freq,
+    sampling_frequency_hz::Real,
     num_channels::Integer = 6,
-    epoch_length::Union{Nothing,Integer} = nothing,
+    nco_update_interval_samples::Union{Nothing,Integer} = nothing,
     dump_interval_samples::Integer = 0,
-    handover_code_phase_error::Real = 0.0,
+    handover_code_phase_error_chips::Real = 0.0,
     record_delay_samples::Integer = 0,
-    intermediate_frequency::Real = 0.0,
+    intermediate_frequency_hz::Real = 0.0,
     band_id = get_band_id(get_band(first(signals))),
 )
-    sampling_freq = sampling_freq isa Real ? Float64(sampling_freq) : Float64(ustrip(Hz, uconvert(Hz, sampling_freq)))
+    sampling_freq = Float64(sampling_frequency_hz)
     interval = something(
-        epoch_length,
+        nco_update_interval_samples,
         round(Int, get_code_length(first(signals)) * sampling_freq / _sim_chip_rate(first(signals))),
     )
     SimulatedDevice(
@@ -102,9 +102,9 @@ function SimulatedDevice(
         sampling_freq,
         Int(interval),
         Int(dump_interval_samples),
-        Float64(handover_code_phase_error),
+        Float64(handover_code_phase_error_chips),
         Int(record_delay_samples),
-        [BandEntry(band_id, sampling_freq; intermediate_frequency_hz = intermediate_frequency)],
+        [BandEntry(band_id, sampling_freq; intermediate_frequency_hz)],
         Int64(0),
         sizehint!(DeviceRecord[], 1 << 16),
         0,
@@ -155,27 +155,27 @@ function read_records!(dev::SimulatedDevice, records::Vector{DeviceRecord})
     n
 end
 
-function write_word!(dev::SimulatedDevice, channel::Integer, carrier_doppler_hz::Float64, code_doppler_hz::Float64)
+function write_nco_command!(dev::SimulatedDevice, channel::Integer, carrier_doppler_hz::Float64, code_doppler_hz::Float64)
     ch = dev.channels[channel]
     ch.active || return false
     ch.carrier_doppler = carrier_doppler_hz
     ch.code_doppler = code_doppler_hz
-    push!(dev.words, (Float64(channel), Float64(dev.sample_count), carrier_doppler_hz, code_doppler_hz))
+    push!(dev.nco_commands, (Float64(channel), Float64(dev.sample_count), carrier_doppler_hz, code_doppler_hz))
     true
 end
 
 function arm!(dev::SimulatedDevice, channel::Integer, spec::ArmSpec)
     k = _sim_signal_index(dev.signals, spec.signal, 1)
     k == 0 && return arm_rejected(HardwareLoopProtocol.REJECT_UNSUPPORTED_SIGNAL)
-    1 <= spec.num_taps <= SIM_MAX_CORRELATORS || return arm_rejected(HardwareLoopProtocol.REJECT_BAD_CONFIG)
+    1 <= spec.num_correlators <= SIM_MAX_CORRELATORS || return arm_rejected(HardwareLoopProtocol.REJECT_BAD_CONFIG)
     spec.band == 1 || return arm_rejected(HardwareLoopProtocol.REJECT_BAD_CONFIG)
     ch = dev.channels[channel]
     code_length = Float64(get_code_length(spec.signal))
     nominal = _sim_chip_rate(spec.signal)
     code_freq = nominal + spec.code_doppler_hz
-    # The handover describes the satellite at `valid_at_sample` on the device's
+    # The handover describes the satellite at `application_sample_index` on the device's
     # own counter; the phase is propagated over the samples since.
-    elapsed = dev.sample_count - spec.valid_at_sample
+    elapsed = dev.sample_count - spec.application_sample_index
     ch.active = true
     ch.signal_index = k
     ch.prn = spec.prn
@@ -185,16 +185,16 @@ function arm!(dev::SimulatedDevice, channel::Integer, spec::ArmSpec)
     ch.chip_rate = nominal
     ch.code_length = code_length
     ch.code_phase = mod(
-        spec.code_phase_chips + dev.handover_code_phase_error + code_freq * elapsed / dev.sampling_freq,
+        spec.code_phase_chips + dev.handover_code_phase_error_chips + code_freq * elapsed / dev.sampling_frequency_hz,
         code_length,
     )
-    ch.correlator_sample_offsets = spec.tap_sample_shifts
-    ch.num_correlators = spec.num_taps
+    ch.correlator_sample_offsets = spec.correlator_sample_offsets
+    ch.num_correlators = spec.num_correlators
     ch.code_amplitude = Float64(get_code_amplitude(spec.signal))
     ch.correlator_outputs .= 0
     ch.num_integrated_samples = 0
     ch.assignment_start = dev.sample_count
-    push!(dev.arms, (Int64(channel), Int64(spec.prn), spec.valid_at_sample, dev.sample_count))
+    push!(dev.arms, (Int64(channel), Int64(spec.prn), spec.application_sample_index, dev.sample_count))
     ARM_ACCEPTED
 end
 
@@ -217,7 +217,7 @@ return how many were queued.
 function correlate_chunk!(dev::SimulatedDevice, samples::AbstractVector)
     queued = 0
     channels = dev.channels
-    sampling_freq = dev.sampling_freq
+    sampling_freq = dev.sampling_frequency_hz
     interm_freq = dev.bands[1].intermediate_frequency_hz
     @inbounds for k in eachindex(samples)
         sample = ComplexF64(samples[k])
@@ -244,9 +244,9 @@ function correlate_chunk!(dev::SimulatedDevice, samples::AbstractVector)
                         ch.prn,
                         dev.sample_count + 1,
                         ch.num_integrated_samples,
-                        pack_taps(ch.correlator_outputs),
+                        pack_correlator_outputs(ch.correlator_outputs),
                         ch.num_correlators;
-                        code_phase = ch.code_phase,
+                        code_phase_chips = ch.code_phase,
                     ),
                 )
                 queued += 1
@@ -255,7 +255,7 @@ function correlate_chunk!(dev::SimulatedDevice, samples::AbstractVector)
             end
         end
         dev.sample_count += 1
-        if dev.sample_count % dev.epoch_length == 0
+        if dev.sample_count % dev.nco_update_interval_samples == 0
             push!(dev.records, strobe_record(dev.sample_count))
             queued += 1
         end

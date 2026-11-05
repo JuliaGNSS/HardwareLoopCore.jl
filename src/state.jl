@@ -10,15 +10,15 @@
 Loop-wide configuration, changed at run time only through a
 `ConfigureCommand`:
 
-  - `epoch_length` — the NCO update interval, in
+  - `nco_update_interval_samples` — the NCO update interval, in
     reference-band samples (default: one primary code period of the first
     supported signal).
-  - `commit_lead_samples` — the predicted NCO command delay: how far past
+  - `nco_command_delay_samples` — the predicted NCO command delay: how far past
     the device counter read at the start of a pass the NCO commands that pass
     computes are predicted to take effect (0). A command is written in the very
     pass that computes it; the timeline is confirmed at the sample it really
     took effect at.
-  - `coherent_code_blocks` — the integration ceiling in
+  - `num_code_periods_to_integrate` — the integration ceiling in
     primary code periods once bit/secondary sync is found; `0` for one whole
     bit. The default is 1: the loops are tuned for one step per code period
     (an 18 Hz PLL at 1 ms), and stepping them once per 20 ms bit instead
@@ -26,51 +26,51 @@ Loop-wide configuration, changed at run time only through a
     limit-cycles or drifts (measured on the board and reproduced with the
     simulated device: a 48 dBHz satellite's Doppler ran 30 Hz off in six
     seconds after bit sync). The bit synchronizer integrates the bit itself.
-  - `max_integration_time` — the longest coherent integration (20 ms).
-  - `max_backlog_epochs` — how many NCO updates behind the device the core
+  - `max_coherent_integration_time_s` — the longest coherent integration (20 ms).
+  - `max_backlog_nco_updates` — how many NCO updates behind the device the core
     may close a span before it closes older ones with the loop open: only
     the C/N₀ and the bits advance (4).
-  - `noise_rearm_epochs` — how often a band's noise reference is re-armed onto
+  - `noise_rearm_nco_updates` — how often a band's noise reference is re-armed onto
     a fresh noise probe (1000 NCO updates, one second at a 1 ms interval).
-  - `publish_taps` — whether every armed channel publishes
+  - `publish_correlator_outputs` — whether every armed channel publishes
     `CorrelatorOutputsEvent`s.
-  - `max_epoch_clock_advance` — the furthest a single record may move the
+  - `max_timebase_advance_samples` — the furthest a single record may move the
     timebase, in reference-band samples (one second).
 """
 mutable struct LoopConfig
-    epoch_length::Int64
-    commit_lead_samples::Int64
-    coherent_code_blocks::Int
-    max_integration_time::Float64
-    max_backlog_epochs::Int
-    noise_rearm_epochs::Int
-    publish_taps::Bool
-    max_epoch_clock_advance::Int64
+    nco_update_interval_samples::Int64
+    nco_command_delay_samples::Int64
+    num_code_periods_to_integrate::Int
+    max_coherent_integration_time_s::Float64
+    max_backlog_nco_updates::Int
+    noise_rearm_nco_updates::Int
+    publish_correlator_outputs::Bool
+    max_timebase_advance_samples::Int64
 end
 
 function LoopConfig(;
-    epoch_length::Integer,
-    commit_lead_samples::Integer = 0,
-    coherent_code_blocks::Integer = 1,
-    max_integration_time::Real = 20e-3,
-    max_backlog_epochs::Integer = 4,
-    noise_rearm_epochs::Integer = 1000,
-    publish_taps::Bool = false,
-    max_epoch_clock_advance::Integer = 0,
+    nco_update_interval_samples::Integer,
+    nco_command_delay_samples::Integer = 0,
+    num_code_periods_to_integrate::Integer = 1,
+    max_coherent_integration_time_s::Real = 20e-3,
+    max_backlog_nco_updates::Integer = 4,
+    noise_rearm_nco_updates::Integer = 1000,
+    publish_correlator_outputs::Bool = false,
+    max_timebase_advance_samples::Integer = 0,
 )
-    epoch_length >= 1 || throw(ArgumentError("epoch_length must be at least one sample"))
-    max_integration_time > 0 ||
-        throw(ArgumentError("max_integration_time must be positive"))
+    nco_update_interval_samples >= 1 || throw(ArgumentError("nco_update_interval_samples must be at least one sample"))
+    max_coherent_integration_time_s > 0 ||
+        throw(ArgumentError("max_coherent_integration_time_s must be positive"))
     LoopConfig(
-        Int64(epoch_length),
-        Int64(commit_lead_samples),
-        Int(coherent_code_blocks),
-        Float64(max_integration_time),
-        Int(max_backlog_epochs),
-        Int(noise_rearm_epochs),
-        publish_taps,
-        max_epoch_clock_advance == 0 ? Int64(1000) * Int64(epoch_length) :
-        Int64(max_epoch_clock_advance),
+        Int64(nco_update_interval_samples),
+        Int64(nco_command_delay_samples),
+        Int(num_code_periods_to_integrate),
+        Float64(max_coherent_integration_time_s),
+        Int(max_backlog_nco_updates),
+        Int(noise_rearm_nco_updates),
+        publish_correlator_outputs,
+        max_timebase_advance_samples == 0 ? Int64(1000) * Int64(nco_update_interval_samples) :
+        Int64(max_timebase_advance_samples),
     )
 end
 
@@ -239,7 +239,7 @@ function ChannelTable(n::Integer, loop_state_template::E) where {E}
 end
 
 """
-    LoopCore(driver, signals, segment; estimator = DelayCompensatedTrackingLoop(),
+    LoopCore(driver, signals, segment; tracking_loop = DelayCompensatedTrackingLoop(),
              config = nothing, max_pending_records = 65536, num_ants = NumAnts(1))
 
 The loop process's whole state: the driver, the signal banks, the channel
@@ -249,7 +249,7 @@ the counters. `signals` is the tuple of signal objects this loop can track
 `segment` is the `HardwareLoopProtocol.Segment` the receiver attaches to, with
 one event ring per hardware channel of the driver.
 
-  - `estimator` — the `TrackingLoops` tracking loop every satellite channel
+  - `tracking_loop` — the `TrackingLoops` tracking loop every satellite channel
     steps: any whose `step_loop!` takes an NCO timeline and an application
     sample index, by default the `DelayCompensatedTrackingLoop`. With a
     `VectorTrackingLoop` the core runs vector tracking: every satellite shares
@@ -273,7 +273,7 @@ mutable struct LoopCore{D<:AbstractLoopDriver,Banks<:Tuple,E<:AbstractTrackingLo
     const bands::Vector{BandState}
     const segment::Segment
     const config::LoopConfig
-    const estimator::E
+    const tracking_loop::E
     # Per bank, whether a vector tracking loop lists its signal: only those
     # may be armed as drivers in vector mode.
     const vector_banks::Vector{Bool}
@@ -292,29 +292,29 @@ mutable struct LoopCore{D<:AbstractLoopDriver,Banks<:Tuple,E<:AbstractTrackingLo
     next_nco_update_boundary::Int64
     latest_sample_index::Int64
     implausible_index_candidate::Int64
-    epochs_folded::Int64
+    nco_updates_closed::Int64
     # Commands.
     commands_handled::Int64
     running::Bool
     # Counters (published as status where they matter).
     dropped_records::Int64
-    stale_dumps::Int64
-    implausible_dumps::Int64
-    skipped_epochs::Int64
+    stale_records::Int64
+    implausible_records::Int64
+    open_loop_nco_updates::Int64
     lost_record_gaps::Int64
     rearm_gaps::Int64
-    tap_layout_mismatches::Int64
+    correlator_layout_mismatches::Int64
     events_published::Int64
-    words_committed::Int64
-    words_late::Int64
-    words_rejected::Int64
+    nco_commands_committed::Int64
+    nco_commands_late::Int64
+    nco_commands_rejected::Int64
     max_pass_ns::Int64
     # Navigation (vector mode): the latest update published, how many nav events
     # were, and the longest pass that published an update (the update itself runs
     # inside the `step_loop!` of one integration).
-    last_nav_cycle::Int
+    last_nav_update_index::Int
     nav_events_published::Int64
-    max_nav_cycle_ns::Int64
+    max_nav_update_ns::Int64
     # Record age when its span closes — the device counter read at the start of the pass
     # minus the newest record's end — is the record-to-command latency, since
     # the NCO commands are committed in the same pass. Histogram over `LATENCY_EDGES_US`
@@ -337,7 +337,7 @@ function LoopCore(
     driver::AbstractLoopDriver,
     signals::Tuple{AbstractGNSSSignal,Vararg{AbstractGNSSSignal}},
     segment::Segment;
-    estimator::AbstractTrackingLoop = DelayCompensatedTrackingLoop(),
+    tracking_loop::AbstractTrackingLoop = DelayCompensatedTrackingLoop(),
     config::Union{Nothing,LoopConfig} = nothing,
     max_pending_records::Integer = 1 << 16,
     # Antenna blocks per record, as a static count: the banks' correlator
@@ -353,7 +353,7 @@ function LoopCore(
     cfg = something(
         config,
         LoopConfig(;
-            epoch_length = round(
+            nco_update_interval_samples = round(
                 Int64,
                 get_code_length(first(signals)) * reference.sampling_frequency_hz / _chip_rate_hz(first(signals)),
             ),
@@ -361,14 +361,14 @@ function LoopCore(
     )
     caps.num_ants == N ||
         throw(ArgumentError("the driver reads $(caps.num_ants) antenna block(s) per record but the core was built for $N"))
-    vector_banks = _check_tracking_loop(estimator, signals)
+    vector_banks = _check_tracking_loop(tracking_loop, signals)
     banks = map(signal -> ChannelBank(signal, n, num_ants), signals)
-    template = init_loop_state(estimator, first(signals), 0.0Hz, 0.0Hz)
+    template = init_loop_state(tracking_loop, first(signals), 0.0Hz, 0.0Hz)
     pending = DeviceRecord[]
     sizehint!(pending, max_pending_records)
     incoming = DeviceRecord[]
     sizehint!(incoming, max_pending_records)
-    set_navigation_mode!(segment, _navigation_mode(estimator))
+    set_navigation_mode!(segment, _navigation_mode(tracking_loop))
     LoopCore(
         driver,
         banks,
@@ -376,7 +376,7 @@ function LoopCore(
         [BandState(entry, reference.sampling_frequency_hz) for entry in caps.bands],
         segment,
         cfg,
-        estimator,
+        tracking_loop,
         vector_banks,
         n,
         caps.num_ants,
@@ -404,7 +404,7 @@ end
 # loop's navigation processor, whose solution the core publishes.
 _is_vector(::AbstractTrackingLoop) = false
 _is_vector(::VectorTrackingLoop) = true
-@inline _is_vector(core::LoopCore) = _is_vector(core.estimator)
+@inline _is_vector(core::LoopCore) = _is_vector(core.tracking_loop)
 
 _navigation_mode(tracking_loop::AbstractTrackingLoop) =
     _is_vector(tracking_loop) ? HardwareLoopProtocol.NAV_VECTOR : HardwareLoopProtocol.NAV_NONE

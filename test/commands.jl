@@ -40,7 +40,7 @@ end
 end
 
 @testset "A signal the core serves but the device cannot is refused by the device" begin
-    dev = SimulatedDevice(CORE_SYSTEM; sampling_freq = CORE_FS, num_channels = 2)
+    dev = SimulatedDevice(CORE_SYSTEM; sampling_frequency_hz = CORE_FS, num_channels = 2)
     seg = create_segment(nothing, SegmentConfig(; channel_count = 2, bands = dev.bands))
     signals = (CORE_SYSTEM, GalileoE1B())
     f = (; dev, seg, core = LoopCore(dev, signals, seg), signals)
@@ -124,9 +124,9 @@ end
 @testset "Configure changes exactly the fields it sets" begin
     f = scripted_fixture()
     cfg = f.core.config
-    current() = (cfg.epoch_length, cfg.max_integration_time,
-                 cfg.commit_lead_samples, cfg.coherent_code_blocks, cfg.noise_rearm_epochs,
-                 cfg.max_backlog_epochs, cfg.publish_taps)
+    current() = (cfg.nco_update_interval_samples, cfg.max_coherent_integration_time_s,
+                 cfg.nco_command_delay_samples, cfg.num_code_periods_to_integrate, cfg.noise_rearm_nco_updates,
+                 cfg.max_backlog_nco_updates, cfg.publish_correlator_outputs)
     sequence = 0
     function configure!(cmd)
         publish!(command_ring(f.seg), CommandTag(HLP.COMMAND_CONFIGURE, 0, sequence += 1), cmd)
@@ -151,7 +151,7 @@ end
     @test configure!(ConfigureCommand(; max_coherent_integration_time_s = 20e-3)) == configured
     @test current() == (CORE_INTERVAL, 20e-3, 100, 0, 50, 0, true)
     @test configure!(ConfigureCommand(; event_flags = 0)) == configured
-    @test !cfg.publish_taps
+    @test !cfg.publish_correlator_outputs
     # One field out of range rejects the whole command; so do a flag or an
     # event this loop does not know.
     before = current()

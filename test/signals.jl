@@ -81,24 +81,24 @@ end
     @test !f.core.channels.loop_wipes_secondary_code[1]
 end
 
-@testset "A code period longer than max_integration_time is cut into partial records" begin
+@testset "A code period longer than max_coherent_integration_time_s is cut into partial records" begin
     # Galileo E1B: a 4 ms code period, here stepped every millisecond.
     signal = GalileoE1B()
-    cfg = LoopConfig(; epoch_length = CORE_INTERVAL, max_integration_time = 1e-3)
+    cfg = LoopConfig(; nco_update_interval_samples = CORE_INTERVAL, max_coherent_integration_time_s = 1e-3)
     f = scripted_fixture((signal,); config = cfg)
     arm!(f, 1, 7; doppler = 0.0, code_phase = 0.0, sequence = 1, signal = "GalileoE1B", num_correlators = 5)
     service_pass!(f.core; wait_ms = 0)
     for k = 1:40
         f.dev.sample_count = k * CORE_INTERVAL
-        outputs = pack_taps(ComplexF64[1000, 2000, 4000, 2000, 1000])
-        push!(f.dev.queue, DeviceRecord(1, 7, k * CORE_INTERVAL, CORE_INTERVAL, outputs, 5; code_phase = mod(1023k, 4092)),
+        outputs = pack_correlator_outputs(ComplexF64[1000, 2000, 4000, 2000, 1000])
+        push!(f.dev.queue, DeviceRecord(1, 7, k * CORE_INTERVAL, CORE_INTERVAL, outputs, 5; code_phase_chips = mod(1023k, 4092)),
               strobe_record(k * CORE_INTERVAL))
         service_pass!(f.core; wait_ms = 0)
     end
     ev = drain_events!(f, 1)
     @test length(ev.integrations) == 39
     @test all(r.num_integrated_samples == CORE_INTERVAL for (_, r) in ev.integrations)
-    @test f.core.words_committed >= 38
+    @test f.core.nco_commands_committed >= 38
 end
 
 @testset "Records shorter than a code period are summed into one" begin
@@ -140,11 +140,11 @@ end
     # A 3000-sample grid lands on a boundary every 12 000 samples, and hands
     # over 9000 samples once a whole period past the target in between.
     @test length(ev.integrations) >= 25
-    @test f.core.words_committed >= 25
+    @test f.core.nco_commands_committed >= 25
 end
 
-@testset "coherent_code_blocks = 0 integrates one whole bit after sync" begin
-    cfg = LoopConfig(; epoch_length = CORE_INTERVAL, coherent_code_blocks = 0)
+@testset "num_code_periods_to_integrate = 0 integrates one whole bit after sync" begin
+    cfg = LoopConfig(; nco_update_interval_samples = CORE_INTERVAL, num_code_periods_to_integrate = 0)
     f = scripted_fixture(; config = cfg)
     arm!(f, 1, 7; doppler = 0.0, code_phase = 0.0, sequence = 1)
     service_pass!(f.core; wait_ms = 0)
@@ -157,14 +157,14 @@ end
 end
 
 @testset "Two antennas: records, correlator output events and the loop" begin
-    f = scripted_fixture(; num_ants = 2, config = LoopConfig(; epoch_length = CORE_INTERVAL, publish_taps = true))
+    f = scripted_fixture(; num_ants = 2, config = LoopConfig(; nco_update_interval_samples = CORE_INTERVAL, publish_correlator_outputs = true))
     arm!(f, 1, 7; doppler = 0.0, code_phase = 0.0, sequence = 1)
     service_pass!(f.core; wait_ms = 0)
     for k = 1:30
         f.dev.sample_count = k * CORE_INTERVAL
         outputs = ComplexF64[2000, 4000, 2000, 1000, 2000, 1000]   # antenna 2 at half the amplitude
-        push!(f.dev.queue, DeviceRecord(1, 7, k * CORE_INTERVAL, CORE_INTERVAL, pack_taps(outputs), 3; num_ants = 2,
-                                        code_phase = 0.0),
+        push!(f.dev.queue, DeviceRecord(1, 7, k * CORE_INTERVAL, CORE_INTERVAL, pack_correlator_outputs(outputs), 3; num_ants = 2,
+                                        code_phase_chips = 0.0),
               strobe_record(k * CORE_INTERVAL))
         service_pass!(f.core; wait_ms = 0)
     end
@@ -174,7 +174,7 @@ end
     @test ev.correlator_outputs[end][1].num_correlators == 3
     @test ev.correlator_outputs[end][2].correlator_outputs[1:6] == (2000, 4000, 2000, 1000, 2000, 1000)
     @test all(iszero, ev.correlator_outputs[end][2].correlator_outputs[7:end])
-    @test f.core.words_committed >= 28
+    @test f.core.nco_commands_committed >= 28
 end
 
 @testset "A channel wants its correlator outputs even when the loop does not publish them" begin
@@ -209,7 +209,7 @@ end
     # NCO update boundaries on the reference counter, stated on band 2's.
     @test [Int(tag.sample_index) for (tag, _) in ev.states] == [2k * CORE_INTERVAL for k = 2:10]
     @test f.core.channels.code_phase_sample_index[1] == 20CORE_INTERVAL
-    @test f.core.words_committed >= 8
+    @test f.core.nco_commands_committed >= 8
 end
 
 @testset "Two antennas: the noise reference measures the per-antenna density" begin
@@ -224,9 +224,9 @@ end
         # Every correlator of every antenna sums CORE_INTERVAL unit-variance samples.
         randn!(rng, noise)
         push!(f.dev.queue,
-              DeviceRecord(4, 30, k * CORE_INTERVAL, CORE_INTERVAL, pack_taps(noise .* sqrt(CORE_INTERVAL)), 3; num_ants = 2),
+              DeviceRecord(4, 30, k * CORE_INTERVAL, CORE_INTERVAL, pack_correlator_outputs(noise .* sqrt(CORE_INTERVAL)), 3; num_ants = 2),
               DeviceRecord(1, 7, k * CORE_INTERVAL, CORE_INTERVAL,
-                           pack_taps(ComplexF64[200, 400, 200, 200, 400, 200]), 3; num_ants = 2, code_phase = 0.0),
+                           pack_correlator_outputs(ComplexF64[200, 400, 200, 200, 400, 200]), 3; num_ants = 2, code_phase_chips = 0.0),
               strobe_record(k * CORE_INTERVAL))
         service_pass!(f.core; wait_ms = 0)
     end

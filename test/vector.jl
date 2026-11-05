@@ -46,8 +46,8 @@ end
 
 @testset "Integrations name their satellite and its code phase" begin
     tracking_loop = RecordingTrackingLoop()
-    f = scripted_fixture(; estimator = tracking_loop)
-    @test f.core.estimator === tracking_loop
+    f = scripted_fixture(; tracking_loop)
+    @test f.core.tracking_loop === tracking_loop
     arm!(f, 1, 7; doppler = 0.0, code_phase = 0.0, sequence = 1)
     service_pass!(f.core; wait_ms = 0)
     # The device reports the replica's code phase (a chip past the code period
@@ -73,17 +73,17 @@ end
 end
 
 @testset "A vector core is built for every data signal it can drive" begin
-    @test_throws "as its scalar loop" scripted_fixture(; estimator = VectorTrackingLoop(GPSL1CA(); approximate_year = 2017))
+    @test_throws "as its scalar loop" scripted_fixture(; tracking_loop = VectorTrackingLoop(GPSL1CA(); approximate_year = 2017))
     @test_throws "does not list GalileoE1B" scripted_fixture((GPSL1CA(), GalileoE1B());
-        estimator = vector_tracking_loop(GPSL1CA()))
+        tracking_loop = vector_tracking_loop(GPSL1CA()))
     # A pilot bank needs no listing: it is never armed as a driver.
-    f = scripted_fixture((GPSL1CA(), GPSL1C_P()); estimator = vector_tracking_loop(GPSL1CA()))
+    f = scripted_fixture((GPSL1CA(), GPSL1C_P()); tracking_loop = vector_tracking_loop(GPSL1CA()))
     @test navigation_mode(f.seg) == HLP.NAV_VECTOR
     @test f.core.vector_banks == [true, false]
 end
 
 @testset "Vector mode refuses an unpaired pilot as a driver and serves passengers" begin
-    f = scripted_fixture((GPSL1CA(), GPSL1C_P()); estimator = vector_tracking_loop(GPSL1CA()))
+    f = scripted_fixture((GPSL1CA(), GPSL1C_P()); tracking_loop = vector_tracking_loop(GPSL1CA()))
     arm!(f, 1, 7; doppler = 0.0, code_phase = 0.0, sequence = 1, signal = "GPSL1C_P")
     # A driver of a listed signal, passengers of any signal and a noise
     # reference of any are served.
@@ -96,7 +96,7 @@ end
     @test all(only(statuses(f, ch)).code == HLP.STATUS_ARMED for ch = 2:4)
     @test f.core.channels.armed == [false, true, true, true]
     @test f.core.channels.driver_channel[2:3] == [4, 4]
-    g = scripted_fixture((GPSL1CA(), GPSL1C_P()); estimator = vector_tracking_loop(GPSL1CA()))
+    g = scripted_fixture((GPSL1CA(), GPSL1C_P()); tracking_loop = vector_tracking_loop(GPSL1CA()))
     arm!(g, 1, 30; doppler = 0.0, code_phase = 0.0, sequence = 1, signal = "GPSL1C_P", signal_index = 0)
     service_pass!(g.core; wait_ms = 0)
     @test only(statuses(g, 1)).code == HLP.STATUS_ARMED
@@ -105,7 +105,7 @@ end
 
 @testset "Every navigation update reaches the nav ring, its satellites first" begin
     tracking_loop = vector_tracking_loop(GPSL1CA())
-    f = scripted_fixture(; estimator = tracking_loop)
+    f = scripted_fixture(; tracking_loop)
     arm!(f, 1, 7; doppler = 0.0, code_phase = 0.0, sequence = 1)
     arm!(f, 2, 9; doppler = 0.0, code_phase = 0.0, sequence = 2)
     service_pass!(f.core; wait_ms = 0)
@@ -122,12 +122,12 @@ end
     # One update every 100 ms of records (the first measurement epoch is the
     # first one a satellite reaches after joining).
     @test updates >= 3
-    @test f.core.last_nav_cycle == updates
+    @test f.core.last_nav_update_index == updates
     @test [s.update_index for (_, s) in nav.solutions] == 1:updates
     @test length(nav.satellites) == 2updates
     @test f.core.nav_events_published == 3updates
     @test nav.kinds == repeat([HLP.EVENT_NAV_SATELLITE, HLP.EVENT_NAV_SATELLITE, HLP.EVENT_NAV_SOLUTION], updates)
-    @test f.core.max_nav_cycle_ns > 0
+    @test f.core.max_nav_update_ns > 0
     # The measurement epochs are the multiples of the update interval on the
     # reference counter.
     @test all(tag.sample_index % 400_000 == 0 && tag.channel == 0 for (tag, _) in nav.solutions)
@@ -148,7 +148,7 @@ end
 
 @testset "A stale backlog still feeds the navigation processor" begin
     for (tracking_loop, steps) in ((DelayCompensatedTrackingLoop(), false), (vector_tracking_loop(GPSL1CA()), true))
-        f = scripted_fixture(; estimator = tracking_loop)
+        f = scripted_fixture(; tracking_loop)
         arm!(f, 1, 7; doppler = 0.0, code_phase = 0.0, sequence = 1)
         service_pass!(f.core; wait_ms = 0)
         before = f.core.channels.loop_state[1]
@@ -158,14 +158,14 @@ end
         service_pass!(f.core; wait_ms = 0)
         # Every span but the last, which waits for a later record, is closed
         # with the loop open.
-        @test f.core.skipped_epochs == 9
+        @test f.core.open_loop_nco_updates == 9
         @test (f.core.channels.loop_state[1] != before) == steps
     end
 end
 
 @testset "A channel re-armed onto another PRN drops the old one from the navigation processor" begin
     tracking_loop = vector_tracking_loop(GPSL1CA())
-    f = scripted_fixture(; estimator = tracking_loop)
+    f = scripted_fixture(; tracking_loop)
     arm!(f, 1, 7; doppler = 0.0, code_phase = 0.0, sequence = 1)
     service_pass!(f.core; wait_ms = 0)
     feed_epl!(f, 1, 7, 300; code_phase = 0.0)
@@ -211,11 +211,11 @@ function feed_pair!(f, driver_ch, passenger_ch, prn, count; first = 1)
         bit = isodd(div(k - 1, 20)) ? -1.0 : 1.0
         prompt = rotation * bit * CORE_INTERVAL
         push!(f.dev.queue, DeviceRecord(passenger_ch, prn, f.dev.sample_count, CORE_INTERVAL,
-            pack_taps(ComplexF64[prompt / 2, prompt, prompt / 2]), 3; code_phase = 0.0))
+            pack_correlator_outputs(ComplexF64[prompt / 2, prompt, prompt / 2]), 3; code_phase_chips = 0.0))
         if k % 10 == 0
             pilot = 10.0 * CORE_INTERVAL
             push!(f.dev.queue, DeviceRecord(driver_ch, prn, f.dev.sample_count, 10CORE_INTERVAL,
-                pack_taps(ComplexF64[0.2pilot, 0.7pilot, pilot, 0.7pilot, 0.2pilot]), 5; code_phase = 0.0))
+                pack_correlator_outputs(ComplexF64[0.2pilot, 0.7pilot, pilot, 0.7pilot, 0.2pilot]), 5; code_phase_chips = 0.0))
         end
         push!(f.dev.queue, strobe_record(f.dev.sample_count))
         service_pass!(f.core; wait_ms = 0)
@@ -225,7 +225,7 @@ end
 
 @testset "A vector core ranges on a pilot and decodes its passenger data component" begin
     tracking_loop = vector_tracking_loop(GPSL1C_P() => GPSL1CA())
-    f = scripted_fixture(PAIR_BANKS; estimator = tracking_loop)
+    f = scripted_fixture(PAIR_BANKS; tracking_loop)
     # The data signal is decoded, not driven: the core is built, and only the
     # pilot may drive.
     @test f.core.vector_banks == [false, true]

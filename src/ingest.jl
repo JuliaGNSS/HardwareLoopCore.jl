@@ -13,7 +13,7 @@
 # single antenna and an `SVector{M}` per correlator for `M`. Zero-cost reshaping of the fixed tuple.
 @inline function _record_correlator_outputs(template::AbstractCorrelatorBank{1}, record::DeviceRecord)
     N = length(get_correlator_outputs(template))
-    SVector{N,ComplexF64}(ntuple(i -> record.taps[i], Val(N)))
+    SVector{N,ComplexF64}(ntuple(i -> record.correlator_outputs[i], Val(N)))
 end
 @inline function _record_correlator_outputs(
     template::AbstractCorrelatorBank{M},
@@ -21,7 +21,7 @@ end
 ) where {M}
     N = length(get_correlator_outputs(template))
     SVector{N,SVector{M,ComplexF64}}(
-        ntuple(i -> SVector{M,ComplexF64}(ntuple(a -> record.taps[(a-1)*N+i], Val(M))), Val(N)),
+        ntuple(i -> SVector{M,ComplexF64}(ntuple(a -> record.correlator_outputs[(a-1)*N+i], Val(M))), Val(N)),
     )
 end
 
@@ -53,7 +53,7 @@ end
 
 # Primary code periods a record spans — exactly, as a fraction, Doppler-adjusted.
 @inline function _record_code_periods(core::LoopCore, ch::Int, signal, record::DeviceRecord)
-    record.integrated_samples * _code_frequency_hz(core, ch, signal) /
+    record.num_integrated_samples * _code_frequency_hz(core, ch, signal) /
     (get_code_length(signal) * core.channels.sampling_frequency[ch])
 end
 
@@ -70,8 +70,8 @@ end
     previous_end = T.last_record_end_sample_index[ch]
     standing = T.code_period_phase[ch]
     if previous_end != typemin(Int64) && !isnan(standing)
-        record_start = record.sample_index - record.integrated_samples
-        periods_per_sample = periods / max(1, record.integrated_samples)
+        record_start = record.sample_index - record.num_integrated_samples
+        periods_per_sample = periods / max(1, record.num_integrated_samples)
         hole = (record_start - previous_end) * periods_per_sample
         return _snap_code_period_fraction(mod(standing + hole, 1.0), tolerance)
     end
@@ -83,7 +83,7 @@ end
     code_length = get_code_length(signal)
     tolerance = _code_period_boundary_tolerance(core, ch, signal)
     periods = _record_code_periods(core, ch, signal, record)
-    reported = isnan(record.code_phase) ? NaN : mod(record.code_phase / code_length, 1.0)
+    reported = isnan(record.code_phase_chips) ? NaN : mod(record.code_phase_chips / code_length, 1.0)
     start = _record_start_fraction(core, ch, record, periods, reported, tolerance)
     wraps = max(0, floor(Int, start + periods + tolerance))
     code_period_phase = _snap_code_period_fraction(
@@ -94,10 +94,10 @@ end
 end
 
 @inline _allows_partial_primary_records(core::LoopCore, signal) =
-    _code_period_seconds(signal) > core.config.max_integration_time * (1 + 1e-9)
+    _code_period_seconds(signal) > core.config.max_coherent_integration_time_s * (1 + 1e-9)
 
 @inline _max_record_periods(core::LoopCore, signal) =
-    core.config.max_integration_time / _code_period_seconds(signal)
+    core.config.max_coherent_integration_time_s / _code_period_seconds(signal)
 
 # How long one of this channel's records nominally is, in device samples.
 @inline function _nominal_record_samples(core::LoopCore, ch::Int, signal)
@@ -126,13 +126,13 @@ function _account_record_continuity!(
 )
     T = core.channels
     expected_start = T.last_record_end_sample_index[ch]
-    record_start = record.sample_index - record.integrated_samples
+    record_start = record.sample_index - record.num_integrated_samples
     if expected_start != typemin(Int64)
         gap = record_start - expected_start
         if gap > 0
             _emit_integration!(core, bank, ch)
             nominal = _nominal_record_samples(core, ch, bank.signal)
-            if gap < nominal && record.integrated_samples < nominal
+            if gap < nominal && record.num_integrated_samples < nominal
                 T.rearm_dead_samples[ch] += gap
                 core.rearm_gaps += 1
             else
@@ -143,8 +143,8 @@ function _account_record_continuity!(
         end
     end
     T.last_record_end_sample_index[ch] = record.sample_index
-    T.last_record_samples[ch] = record.integrated_samples
-    T.nominal_record_samples[ch] = max(T.nominal_record_samples[ch], Int64(record.integrated_samples))
+    T.last_record_samples[ch] = record.num_integrated_samples
+    T.nominal_record_samples[ch] = max(T.nominal_record_samples[ch], Int64(record.num_integrated_samples))
     T.code_period_phase[ch] = span.code_period_phase
     T.code_period_wraps[ch] += span.wraps
     nothing
@@ -198,7 +198,7 @@ function _wipe_secondary_code!(
     _is_secondary_code_removed(core, ch) || return correlator_bank
     signal = bank.signal
     within_one_code_period = span.wraps == 0 || (span.wraps == 1 && span.code_period_phase == 0.0)
-    if record.sample_index - record.integrated_samples != T.secondary_code_phase_sample_index[ch] ||
+    if record.sample_index - record.num_integrated_samples != T.secondary_code_phase_sample_index[ch] ||
        !within_one_code_period
         _emit_integration!(core, bank, ch)
         _forget_secondary_code_phase!(core, ch)
@@ -226,8 +226,8 @@ function _num_code_periods_to_integrate(core::LoopCore, bank::ChannelBank, ch::I
     max_num_code_periods = max_num_code_periods_to_integrate(signal)
     max_num_code_periods <= 1 && return 1
     requested =
-        core.config.coherent_code_blocks == 0 ? max_num_code_periods :
-        min(core.config.coherent_code_blocks, max_num_code_periods)
+        core.config.num_code_periods_to_integrate == 0 ? max_num_code_periods :
+        min(core.config.num_code_periods_to_integrate, max_num_code_periods)
     # Integrations are stepped as they are emitted here, so the bit
     # synchronizer's own count is current; nothing is queued against it.
     counted = get_num_code_periods_into_bit(state)
@@ -273,17 +273,17 @@ function _accumulate!(
     end
     if T.open_integration_num_samples[ch] == 0
         bank.open_integration[ch] = correlator_bank
-        T.open_integration_num_samples[ch] = record.integrated_samples
+        T.open_integration_num_samples[ch] = record.num_integrated_samples
         T.open_integration_num_code_periods[ch] = span.periods
         T.open_integration_code_period_wraps[ch] = span.wraps
     else
         bank.open_integration[ch] = _add_correlator_outputs(bank.open_integration[ch], correlator_bank)
-        T.open_integration_num_samples[ch] += record.integrated_samples
+        T.open_integration_num_samples[ch] += record.num_integrated_samples
         T.open_integration_num_code_periods[ch] += span.periods
         T.open_integration_code_period_wraps[ch] += span.wraps
     end
     T.open_integration_end_sample_index[ch] = record.sample_index
-    T.open_integration_code_phase[ch] = record.code_phase
+    T.open_integration_code_phase[ch] = record.code_phase_chips
     long_enough =
         partial_primary ? T.open_integration_num_code_periods[ch] >= target - tolerance :
         T.open_integration_code_period_wraps[ch] >= max(1, floor(Int, target + tolerance))
@@ -318,22 +318,22 @@ end
 # per unit code amplitude, the scale the loop's normalised prompt is on.
 function _pool_noise_record!(bank::ChannelBank, core::LoopCore, ch::Int, band::Int, record::DeviceRecord)
     b = core.bands[band]
-    n = min(Int(record.num_taps) * max(1, Int(record.num_ants)), MAX_RECORD_TAPS)
+    n = min(Int(record.num_correlators) * max(1, Int(record.num_ants)), MAX_RECORD_CORRELATOR_OUTPUTS)
     power = 0.0
     @inbounds for i = 1:n
-        power += abs2(record.taps[i])
+        power += abs2(record.correlator_outputs[i])
     end
     code_amplitude = Float64(get_code_amplitude(bank.signal))
     b.noise_power += power / (code_amplitude * code_amplitude)
     b.noise_looks += n
-    b.noise_samples_per_look = Int(record.integrated_samples)
+    b.noise_samples_per_look = Int(record.num_integrated_samples)
     nothing
 end
 
 function _ingest_in_bank!(bank::ChannelBank, core::LoopCore, ch::Int, record::DeviceRecord)
     T = core.channels
-    if Int(record.num_taps) != get_num_correlators(bank.template)
-        core.tap_layout_mismatches += 1
+    if Int(record.num_correlators) != get_num_correlators(bank.template)
+        core.correlator_layout_mismatches += 1
         return nothing
     end
     span = _record_code_period_span(core, ch, bank.signal, record)
@@ -342,9 +342,9 @@ function _ingest_in_bank!(bank::ChannelBank, core::LoopCore, ch::Int, record::De
     _account_record_continuity!(core, bank, ch, record, span)
     _accumulate!(core, bank, ch, correlator_bank, record, span)
     T.records_ingested[ch] += 1
-    if T.signal_index[ch] == 1 && !isnan(record.code_phase)
+    if T.signal_index[ch] == 1 && !isnan(record.code_phase_chips)
         T.reported_code_phase_sample_index[ch] = record.sample_index
-        T.reported_code_phase[ch] = record.code_phase
+        T.reported_code_phase[ch] = record.code_phase_chips
     end
     nothing
 end
@@ -362,17 +362,17 @@ function ingest_record!(core::LoopCore, record::DeviceRecord)
     ch = Int(record.channel)
     T = core.channels
     if !(1 <= ch <= core.num_channels) || !T.armed[ch]
-        core.stale_dumps += 1
+        core.stale_records += 1
         return nothing
     end
     start = assignment_start(core.driver, ch)
-    if start == typemax(Int64) || record.sample_index - record.integrated_samples < start
-        core.stale_dumps += 1
+    if start == typemax(Int64) || record.sample_index - record.num_integrated_samples < start
+        core.stale_records += 1
         T.stale_records[ch] += 1
         return nothing
     end
     if Int(record.prn) != T.prn[ch]
-        core.stale_dumps += 1
+        core.stale_records += 1
         T.stale_records[ch] += 1
         return nothing
     end
