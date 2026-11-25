@@ -142,6 +142,22 @@ tag, state = read_snapshot(snapshot_slot(seg, 1))
  synchronised = state.flags & HLP.STATE_BIT_OR_SECONDARY_CODE_SYNCED != 0)
 ```
 
+The loop state's `accumulated_carrier_phase_cycles` is the carrier phase the
+replica has accumulated from the carrier Doppler over the channel's NCO
+commands since the device started it, unfolded, as Tracking.jl's
+`get_accumulated_carrier_phase` counts it. Its
+`carrier_phase_correction_cycles` is TrackingLoops'
+`calc_carrier_phase_correction`: in the vector loop the residual PLL's
+prediction of how far the carrier leads the replica, as the navigation filter
+sets the carrier NCO without steering it onto the carrier, and zero otherwise.
+Their sum is the carrier-phase measurement (RINEX `L`, with the opposite
+sign). The count starts at zero on every arm, so a re-arm is a loss of lock.
+The measurement is ambiguous by half a cycle under the Costas discriminator,
+and it steps where the loop does not follow the carrier continuously: by half
+a cycle when a pilot's sync makes the discriminator four-quadrant, and when a
+satellite is released from the vector loop. The core detects no cycle slips
+and publishes no loss-of-lock indicator.
+
 ## Vector tracking
 
 Built with TrackingLoops' `VectorTrackingLoop`, the core closes every satellite's

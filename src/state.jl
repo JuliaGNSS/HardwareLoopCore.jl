@@ -199,7 +199,13 @@ struct ChannelTable{E}
     reported_code_phase_sample_index::Vector{Int64}
     reported_code_phase::Vector{Float64}
     bit_edge_known::Vector{Bool}
-    carrier_phase::Vector{Float64}   # cycles, dead-reckoned from the commands
+    # The carrier phase the replica has accumulated from the carrier Doppler of the
+    # NCO timeline since the arm, up to the sample index after it, as Tracking.jl
+    # counts it: whole cycles and the fraction in [0, 1), so the count keeps full
+    # precision however long the channel tracks.
+    accumulated_carrier_cycles::Vector{Int64}
+    accumulated_carrier_phase_fraction::Vector{Float64}
+    accumulated_carrier_phase_sample_index::Vector{Int64}
     # ── Bits ──────────────────────────────────────────────────────────────────
     bit_index::Vector{Int64}
     # ── Counters ──────────────────────────────────────────────────────────────
@@ -217,7 +223,8 @@ function ChannelTable(n::Integer, loop_state_template::E) where {E}
         zeros(Int64, n), zeros(Int64, n), zeros(Int64, n), fill(false, n),
         zeros(Int64, n), zeros(Float64, n), zeros(Int, n), fill(typemin(Int64), n), fill(false, n), fill(NaN, n),
         fill(false, n), fill(-1, n), fill(typemin(Int64), n),
-        zeros(Float64, n), fill(typemin(Int64), n), fill(typemin(Int64), n), fill(NaN, n), fill(false, n), zeros(Float64, n),
+        zeros(Float64, n), fill(typemin(Int64), n), fill(typemin(Int64), n), fill(NaN, n), fill(false, n), zeros(Int64, n),
+        zeros(Float64, n), fill(typemin(Int64), n),
         zeros(Int64, n), zeros(Int64, n), zeros(Int64, n),
     )
 end

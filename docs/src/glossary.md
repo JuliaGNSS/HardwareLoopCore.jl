@@ -59,6 +59,14 @@ the records the core publishes.
   at the latest NCO update boundary, counted from the last bit edge (or secondary
   code start) once the bit edge is known, and pinned to the device's reported code
   phase where the device gives one.
+- **Accumulated carrier phase**: the carrier phase the replica has accumulated
+  from the carrier Doppler over a channel's NCO commands since the arm, in cycles
+  and unfolded, as Tracking.jl's `get_accumulated_carrier_phase` counts it. Not
+  Tracking.jl's replica carrier phase, which is folded to `[-0.5, 0.5)`.
+- **Carrier phase correction**: TrackingLoops' `calc_carrier_phase_correction`,
+  what the tracking loop adds to the accumulated carrier phase for the
+  carrier-phase measurement (RINEX `L`, with the opposite sign): the residual
+  PLL's prediction while the vector loop steers the channel, zero otherwise.
 - **Noise probe**: the PRN, code phase and carrier a noise reference replicates,
   drawn by TrackingLoops; the core re-arms the noise reference onto a new probe every
   `noise_rearm_nco_updates` NCO updates.
