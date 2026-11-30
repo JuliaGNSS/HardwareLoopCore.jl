@@ -453,17 +453,24 @@ end
 @inline _timebase_sample(core::LoopCore, record::DeviceRecord) =
     is_strobe(record) ? record.sample_index : _to_reference(core, Int(record.band), record.sample_index)
 
+# The furthest one record may move the timebase: by default one second of the
+# reference band's samples, so it holds whatever the NCO update interval.
+function _max_timebase_advance(core::LoopCore)
+    limit = core.config.max_timebase_advance_samples
+    limit == 0 ? round(Int64, core.bands[1].entry.sampling_frequency_hz) : limit
+end
+
 # Whether a record's sample index may move the timebase. One record cannot move
-# it further than `max_timebase_advance_samples`; a jump that large has to be
+# it further than `_max_timebase_advance`; a jump that large has to be
 # corroborated by a second record.
 function _is_plausible_index!(core::LoopCore, sample_index::Int64)
-    if core.latest_sample_index == typemin(Int64) ||
-       sample_index - core.latest_sample_index <= core.config.max_timebase_advance_samples
+    limit = _max_timebase_advance(core)
+    if core.latest_sample_index == typemin(Int64) || sample_index - core.latest_sample_index <= limit
         core.implausible_index_candidate = typemin(Int64)
         return true
     end
     if core.implausible_index_candidate != typemin(Int64) &&
-       abs(sample_index - core.implausible_index_candidate) <= core.config.max_timebase_advance_samples
+       abs(sample_index - core.implausible_index_candidate) <= limit
         core.implausible_index_candidate = typemin(Int64)
         return true
     end

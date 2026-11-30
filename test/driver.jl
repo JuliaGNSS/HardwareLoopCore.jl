@@ -52,8 +52,9 @@ end
     @test cfg.max_backlog_nco_updates == 4
     @test cfg.noise_rearm_nco_updates == 1000
     @test !cfg.publish_correlator_outputs
-    # One second's worth of NCO update intervals unless stated.
-    @test cfg.max_timebase_advance_samples == 1000 * 4000
+    # One second of the reference band's samples unless stated.
+    @test cfg.max_timebase_advance_samples == 0
+    @test_throws ArgumentError LoopConfig(; nco_update_interval_samples = 4000, max_timebase_advance_samples = -1)
     @test LoopConfig(; nco_update_interval_samples = 4000, max_timebase_advance_samples = 123).max_timebase_advance_samples == 123
     @test_throws ArgumentError LoopConfig(; nco_update_interval_samples = 0)
     @test_throws ArgumentError LoopConfig(; nco_update_interval_samples = 4000,
