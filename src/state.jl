@@ -35,7 +35,8 @@ Loop-wide configuration, changed at run time only through a
   - `publish_correlator_outputs` — whether every armed channel publishes
     `CorrelatorOutputsEvent`s.
   - `max_timebase_advance_samples` — the furthest a single record may move the
-    timebase, in reference-band samples (one second).
+    timebase, in reference-band samples; `0` (the default) for one second of
+    the reference band's samples, whatever the NCO update interval.
 """
 mutable struct LoopConfig
     nco_update_interval_samples::Int64
@@ -61,6 +62,7 @@ function LoopConfig(;
     nco_update_interval_samples >= 1 || throw(ArgumentError("nco_update_interval_samples must be at least one sample"))
     max_coherent_integration_time_s > 0 ||
         throw(ArgumentError("max_coherent_integration_time_s must be positive"))
+    max_timebase_advance_samples >= 0 || throw(ArgumentError("max_timebase_advance_samples must not be negative"))
     LoopConfig(
         Int64(nco_update_interval_samples),
         Int64(nco_command_delay_samples),
@@ -69,7 +71,6 @@ function LoopConfig(;
         Int(max_backlog_nco_updates),
         Int(noise_rearm_nco_updates),
         publish_correlator_outputs,
-        max_timebase_advance_samples == 0 ? Int64(1000) * Int64(nco_update_interval_samples) :
         Int64(max_timebase_advance_samples),
     )
 end

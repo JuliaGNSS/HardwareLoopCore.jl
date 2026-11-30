@@ -113,22 +113,32 @@ end
     f = armed_fixture()
     feed_epl!(f, 1, 7, 3)
     closed = f.core.nco_updates_closed
-    far = 3CORE_INTERVAL + f.core.config.max_timebase_advance_samples + 10CORE_INTERVAL
+    limit = round(Int64, CORE_FS)  # one second, the default
+    far = 3CORE_INTERVAL + limit + 10CORE_INTERVAL
     push!(f.dev.queue, strobe_record(far))
     service_pass!(f.core; wait_ms = 0)
     @test f.core.implausible_records == 1
     @test f.core.nco_updates_closed == closed
     # A second, unrelated jump is no corroboration either.
-    push!(f.dev.queue, strobe_record(far + 10 * f.core.config.max_timebase_advance_samples))
+    push!(f.dev.queue, strobe_record(far + 10limit))
     service_pass!(f.core; wait_ms = 0)
     @test f.core.implausible_records == 2
     # A record close to the last candidate is: the clock jumps.
-    f.dev.sample_count = far + 10 * f.core.config.max_timebase_advance_samples + CORE_INTERVAL
+    f.dev.sample_count = far + 10limit + CORE_INTERVAL
     push!(f.dev.queue, strobe_record(f.dev.sample_count))
     service_pass!(f.core; wait_ms = 0)
     @test f.core.implausible_records == 2
     @test f.core.latest_sample_index == f.dev.sample_count
     @test f.core.nco_updates_closed > closed
+end
+
+@testset "A timebase jump is limited to one second whatever the NCO update interval" begin
+    # Four code periods an interval: a jump of two seconds is still implausible.
+    f = scripted_fixture(; config = LoopConfig(; nco_update_interval_samples = 4CORE_INTERVAL))
+    f.dev.sample_count = 4CORE_INTERVAL
+    push!(f.dev.queue, strobe_record(4CORE_INTERVAL), strobe_record(4CORE_INTERVAL + round(Int64, 2CORE_FS)))
+    service_pass!(f.core; wait_ms = 0)
+    @test f.core.implausible_records == 1
 end
 
 @testset "Records beyond the pending buffer are dropped" begin
